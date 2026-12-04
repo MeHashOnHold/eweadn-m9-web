@@ -1,5 +1,6 @@
 # Eweadn M9 Mini-Ultra web configurator
 
+Eweadn wouldn't do it, so I did it myself. All the recent models ship with web driver but this one got abandoned. So I reverse engineered it with the local driver package.
 Open the live configurator at **[https://eweadnm9.pages.dev/](https://eweadnm9.pages.dev/)** in desktop Chrome or Microsoft Edge.
 
 This project is an open-source WebHID configurator for the Eweadn M9 Mini-Ultra gaming mouse, licensed under GNU GPL v3. You can configure DPI stages, polling rate, sensor options, sleep timers, button bindings, and onboard macros directly in the browser without installing the Windows tray utility.
