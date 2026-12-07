@@ -218,7 +218,7 @@ export default function App() {
       </div>
 
       <footer className="app-footer">
-        <span>Created by MeHashOnHold · GPL-3.0</span>
+        <span>An open-source project created by MeHashOnHold · GPL-3.0 · Not affiliated with Eweadn</span>
         <div>
           <button className="btn btn-sm wired-notice" onClick={() => support.current?.showModal()}>
             <TriangleAlert size={14} aria-hidden="true" /> USB-C under investigation <span className="wired-notice-detail">Use 2.4 GHz if wired input fails</span>
