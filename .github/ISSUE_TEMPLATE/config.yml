@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Open Eweadn M9 Web Configurator
+    url: https://eweadnm9.pages.dev/
+    about: Launch the live WebHID configurator in desktop Chrome or Microsoft Edge.

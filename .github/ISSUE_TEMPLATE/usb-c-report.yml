@@ -1,0 +1,53 @@
+name: USB-C Wired Mode Report
+description: Share a test result or issue for USB-C wired mode (0x1D57:0xFA7F) with the 2.4 GHz receiver unplugged.
+title: "[USB-C] "
+labels: ["usb-c"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing USB-C wired mode on the **Eweadn M9 Mini-Ultra** (`0x1D57:0xFA7F`).
+        Unplug the 2.4 GHz wireless receiver before testing, and share what worked or failed below (successful wired tests are helpful too).
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS
+        - Linux
+        - ChromeOS
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: browser
+    attributes:
+      label: Browser & WebHID Status
+      placeholder: e.g. Chrome 134 · WebHID available
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: behaviors
+    attributes:
+      label: What worked with the 2.4 GHz receiver unplugged?
+      description: Check every item that worked over USB-C alone.
+      options:
+        - label: Mouse charges over USB-C
+        - label: Cursor moves over USB-C
+        - label: Buttons click over USB-C
+        - label: Mouse appears in the browser WebHID chooser (0x1D57:0xFA7F)
+        - label: Settings apply over USB-C in the web configurator
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Notes, error messages, or HID details (optional)
+      description: Include any browser errors, whether Mouse.exe was closed, cable/port details, or USB/HID captures if you ran any.
+      placeholder: Describe what happened when you connected via USB-C...
+    validations:
+      required: false
