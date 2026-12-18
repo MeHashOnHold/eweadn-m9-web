@@ -1,4 +1,4 @@
-﻿import { useId } from 'react';
+﻿import { memo, useId } from 'react';
 
 // Original vector in the reference photograph's coordinate space. The view box uses 62.5:118.
 const parts = [
@@ -10,24 +10,26 @@ const parts = [
   { slot: 3, label: 'DPI button', surface: 'dpi', outline: 'M400 259 Q410 259 410 269 L410 301 Q410 312 401 312 Q391 312 391 303 L391 269 Q391 260 400 259 Z' },
 ] as const;
 
-const wheelRibs = Array.from({ length: 21 }, (_, index) => 151 + index * 4.4);
+const wheelRibs = Array.from({ length: 21 }, (_, index) => Number((151 + index * 4.4).toFixed(2)));
+const wheelTreadDarkPath = wheelRibs.map((y) => `M385 ${y} H417`).join(' ');
+const wheelTreadLightPath = wheelRibs.map((y) => `M386 ${Number((y + 1.2).toFixed(2))} H415`).join(' ');
 
-interface Props {
-  held: number;
-  pulsed: number;
-  selectedSlot: number | null;
+interface BaseProps {
+  id: string;
   connected: boolean;
-  wheelDirection: 'up' | 'down' | null;
-  onSelect?: (slot: number) => void;
 }
 
-export function MouseArtwork({ held, pulsed, selectedSlot, connected, wheelDirection, onSelect }: Props) {
-  const id = useId();
+const MouseArtworkBase = memo(function MouseArtworkBase({ id, connected }: BaseProps) {
   const paint = (name: string) => `url(#${id}-${name})`;
 
   return (
-    <svg className="mouse-artwork" data-scroll={wheelDirection ?? undefined} viewBox="240 97 322 607.936" width="625" height="1180"
-      role={onSelect ? 'group' : 'img'} aria-label="Eweadn M9 Mini-Ultra, overhead view">
+    <svg
+      className="mouse-artwork mouse-artwork-base"
+      viewBox="240 97 322 607.936"
+      width="625"
+      height="1180"
+      aria-hidden="true"
+    >
       <defs>
         <linearGradient id={`${id}-shell`} x1="0" x2="1" y1=".55" y2=".6">
           <stop stopColor="#293d54" />
@@ -66,15 +68,20 @@ export function MouseArtwork({ held, pulsed, selectedSlot, connected, wheelDirec
           <stop offset=".48" stopColor="#8197b3" stopOpacity=".35" />
           <stop offset="1" stopColor="#101728" stopOpacity=".9" />
         </linearGradient>
-        <path id={`${id}-outline`} d="M398 99 C363 100 302 123 269 132 Q251 136 249 180 C245 224 247 283 254 331 Q257 375 255 412 C254 445 241 486 242 543 C243 636 305 703 400 703 C490 704 558 640 560 546 C561 487 548 443 547 413 C545 379 549 337 553 294 Q560 214 551 169 Q549 137 532 132 C487 118 430 96 398 99 Z" />
-        <clipPath id={`${id}-wheel-ribs`}><path d={parts[2].outline} /></clipPath>
+        <path
+          id={`${id}-outline`}
+          d="M398 99 C363 100 302 123 269 132 Q251 136 249 180 C245 224 247 283 254 331 Q257 375 255 412 C254 445 241 486 242 543 C243 636 305 703 400 703 C490 704 558 640 560 546 C561 487 548 443 547 413 C545 379 549 337 553 294 Q560 214 551 169 Q549 137 532 132 C487 118 430 96 398 99 Z"
+        />
       </defs>
       <use href={`#${id}-outline`} fill={paint('shell')} stroke={paint('seam')} strokeWidth="2.6" />
       <use href={`#${id}-outline`} fill={paint('heel')} />
-      <path d="M379 101 Q401 96 422 101 L425 319 Q426 336 414 336 H386 Q372 336 373 320 Z"
-        fill={paint('recess')} stroke="#111315" strokeWidth="3" />
-      <path className="mouse-wheel-well" d="M385 154 Q400 152 416 154 L419 236 Q403 242 382 237 Z" fill="#080d16" />
-      <path d="M384 160 L384 232 M418 160 L418 232" stroke="#728eaf" strokeOpacity=".65" strokeWidth="1.4" />
+      <path
+        d="M379 101 Q401 96 422 101 L425 319 Q426 336 414 336 H386 Q372 336 373 320 Z"
+        fill={paint('recess')}
+        stroke="#111315"
+        strokeWidth="3"
+      />
+      <path d="M385 154 Q400 152 416 154 L419 236 Q403 242 382 237 Z" fill="#080d16" />
       <rect className="mouse-link-led" data-connected={connected} x="391" y="136" width="21" height="5" rx="2.5" />
       {parts.map(({ slot, surface, outline }) => (
         <g key={slot}>
@@ -82,32 +89,115 @@ export function MouseArtwork({ held, pulsed, selectedSlot, connected, wheelDirec
           <path d={outline} fill={paint(surface)} stroke={paint('seam')} strokeWidth={slot < 2 ? 1.45 : 1.1} />
         </g>
       ))}
-      <g clipPath={paint('wheel-ribs')} aria-hidden="true">
+    </svg>
+  );
+});
+
+interface OverlayProps {
+  id: string;
+  held: number;
+  pulsed: number;
+  selectedSlot: number | null;
+  wheelDirection: 'up' | 'down' | null;
+  onSelect?: (slot: number) => void;
+}
+
+const MouseArtworkOverlay = memo(function MouseArtworkOverlay({
+  id,
+  held,
+  pulsed,
+  selectedSlot,
+  wheelDirection,
+  onSelect,
+}: OverlayProps) {
+  return (
+    <svg
+      className="mouse-artwork mouse-artwork-overlay"
+      data-scroll={wheelDirection ?? undefined}
+      viewBox="240 97 322 607.936"
+      width="625"
+      height="1180"
+      role={onSelect ? 'group' : 'img'}
+      aria-label="Eweadn M9 Mini-Ultra, overhead view"
+    >
+      <defs>
+        <clipPath id={`${id}-wheel-ribs`}>
+          <path d={parts[2].outline} />
+        </clipPath>
+      </defs>
+      <path className="mouse-wheel-well" d="M385 154 Q400 152 416 154 L419 236 Q403 242 382 237 Z" fill="none" />
+      <path d="M384 160 L384 232 M418 160 L418 232" stroke="#728eaf" strokeOpacity=".65" strokeWidth="1.4" />
+      <g clipPath={`url(#${id}-wheel-ribs)`} aria-hidden="true">
         <g className="mouse-wheel-tread">
-          {wheelRibs.map((y) => (
-            <g key={y}>
-              <path d={`M385 ${y} H417`} stroke="#0e1723" strokeWidth="1.5" />
-              <path d={`M386 ${y + 1.2} H415`} stroke="#a0b3ce" strokeOpacity=".6" strokeWidth="1" />
-            </g>
-          ))}
+          <path d={wheelTreadDarkPath} stroke="#0e1723" strokeWidth="1.5" />
+          <path d={wheelTreadLightPath} stroke="#a0b3ce" strokeOpacity=".6" strokeWidth="1" />
         </g>
       </g>
       {parts.map(({ slot, label, outline }) => (
-        <g key={slot} className="mouse-key-control"
-          role={onSelect ? 'button' : undefined} tabIndex={onSelect ? 0 : undefined}
-          aria-label={onSelect ? `Edit ${label}` : undefined} aria-hidden={!onSelect || undefined}
+        <g
+          key={slot}
+          className="mouse-key-control"
+          role={onSelect ? 'button' : undefined}
+          tabIndex={onSelect ? 0 : undefined}
+          aria-label={onSelect ? `Edit ${label}` : undefined}
+          aria-hidden={!onSelect || undefined}
           onClick={onSelect ? () => onSelect(slot) : undefined}
-          onKeyDown={onSelect ? (event) => {
-            if (event.key !== ' ' && event.key !== 'Enter') return;
-            event.preventDefault();
-            onSelect(slot);
-          } : undefined}>
+          onKeyDown={
+            onSelect
+              ? (event) => {
+                  if (event.key !== ' ' && event.key !== 'Enter') return;
+                  event.preventDefault();
+                  onSelect(slot);
+                }
+              : undefined
+          }
+        >
           {onSelect && <title>{`Edit ${label}`}</title>}
-          <path className="mouse-key-shape" d={outline} data-slot={slot} data-held={Boolean(held & (1 << slot))}
-            data-lit={Boolean((held | pulsed) & (1 << slot))} data-selected={selectedSlot === slot} />
+          <path
+            className="mouse-key-shape"
+            d={outline}
+            data-slot={slot}
+            data-held={Boolean(held & (1 << slot))}
+            data-lit={Boolean((held | pulsed) & (1 << slot))}
+            data-selected={selectedSlot === slot}
+          />
           {onSelect && <path className="mouse-key-hit" d={outline} strokeWidth={slot >= 3 ? 22 : 5} />}
         </g>
       ))}
     </svg>
   );
+});
+
+export interface Props {
+  held: number;
+  pulsed: number;
+  selectedSlot: number | null;
+  connected: boolean;
+  wheelDirection: 'up' | 'down' | null;
+  onSelect?: (slot: number) => void;
 }
+
+export const MouseArtwork = memo(function MouseArtwork({
+  held,
+  pulsed,
+  selectedSlot,
+  connected,
+  wheelDirection,
+  onSelect,
+}: Props) {
+  const id = useId();
+
+  return (
+    <>
+      <MouseArtworkBase id={id} connected={connected} />
+      <MouseArtworkOverlay
+        id={id}
+        held={held}
+        pulsed={pulsed}
+        selectedSlot={selectedSlot}
+        wheelDirection={wheelDirection}
+        onSelect={onSelect}
+      />
+    </>
+  );
+});

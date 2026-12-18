@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Activity, RefreshCw, Zap } from 'lucide-react';
 import type { ConnectionMode, MouseLiveStatus } from '../types/mouse';
 
@@ -26,7 +27,7 @@ function getBatteryTone(
   return 'high';
 }
 
-export function BatteryShowcase({
+export const BatteryShowcase = memo(function BatteryShowcase({
   connectionMode,
   hasTelemetryPipe,
   liveStatus,
@@ -149,4 +150,4 @@ export function BatteryShowcase({
       </div>
     </div>
   );
-}
+});
