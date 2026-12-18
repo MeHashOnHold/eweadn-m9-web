@@ -1,16 +1,27 @@
-import { useState, type FormEvent, type RefObject } from 'react';
+import { memo, useState, type FormEvent, type RefObject } from 'react';
 import { Download, X } from 'lucide-react';
 import agentGuideUrl from '../../AGENTS.md?url';
 import contributionGuideUrl from '../../CONTRIBUTING.md?url';
 
-const repository = import.meta.env.VITE_GITHUB_REPOSITORY?.trim();
-export const projectUrl = repository && /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(repository)
-  ? `https://github.com/${repository}`
-  : undefined;
+function parseRepositoryUrl(raw: string | undefined): string | undefined {
+  const repository = raw?.trim();
+  if (!repository || !/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
+    return undefined;
+  }
+  const segments = repository.split('/');
+  if (segments.length !== 2 || segments.some((segment) => segment === '.' || segment === '..')) {
+    return undefined;
+  }
+  return `https://github.com/${repository}`;
+}
 
+export const projectUrl = parseRepositoryUrl(import.meta.env.VITE_GITHUB_REPOSITORY);
 const issuesUrl = projectUrl && `${projectUrl}/issues/new`;
 
-export function ConnectionSupport({ dialogRef, contributionRef }: {
+export const ConnectionSupport = memo(function ConnectionSupport({
+  dialogRef,
+  contributionRef,
+}: {
   dialogRef: RefObject<HTMLDialogElement | null>;
   contributionRef: RefObject<HTMLDialogElement | null>;
 }) {
@@ -61,7 +72,11 @@ export function ConnectionSupport({ dialogRef, contributionRef }: {
               <Download size={15} aria-hidden="true" />
               Download report
             </button>
-            {issuesUrl && <a className="btn" href={issuesUrl}>Write a GitHub issue</a>}
+            {issuesUrl && (
+              <a className="btn" href={issuesUrl} target="_blank" rel="noopener noreferrer">
+                Write a GitHub issue
+              </a>
+            )}
           </div>
           <p>{issuesUrl
             ? 'Review your download, then share it in a GitHub issue.'
@@ -83,11 +98,15 @@ export function ConnectionSupport({ dialogRef, contributionRef }: {
           <li>Run <code>npm test</code> and <code>npm run build</code>, then open a pull request with your results.</li>
         </ol>
         <div className="wired-report-actions">
-          {projectUrl && <a href={projectUrl}>Open repository</a>}
+          {projectUrl && (
+            <a href={projectUrl} target="_blank" rel="noopener noreferrer">
+              Open repository
+            </a>
+          )}
           <a href={contributionGuideUrl} download="CONTRIBUTING.md">Contribution guide</a>
           <a href={agentGuideUrl} download="AGENTS.md">Agent handbook</a>
         </div>
       </div>
     </dialog>
   </>);
-}
+});

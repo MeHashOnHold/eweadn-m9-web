@@ -1,4 +1,4 @@
-﻿import { useEffect, useRef, useState } from 'react';
+﻿import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity, ChevronDown, ChevronLeft, ChevronRight, Edit3, Gauge, Github, Keyboard, Loader2,
   Moon, Mouse, Plus, Settings, Sliders, Sun, Trash2, TriangleAlert, Usb,
@@ -24,9 +24,12 @@ const statuses = {
   disconnected: { tone: 'warn', label: 'Disconnected' },
 };
 const themeKey = 'eweadn-m9-web:theme';
+const MAX_PROFILES = 32;
+const MAX_PROFILE_NAME_LENGTH = 128;
 
 export default function App() {
   const [activeIndex, setActiveIndex] = useState(0);
+  const [visitedTabs, setVisitedTabs] = useState(1);
   const [direction, setDirection] = useState(1);
   const [testingMouse, setTestingMouse] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState(5);
@@ -38,38 +41,83 @@ export default function App() {
   const mouse = useWebHidMouse();
   const support = useRef<HTMLDialogElement>(null);
   const contribute = useRef<HTMLDialogElement>(null);
+  const activeIndexRef = useRef(activeIndex);
+  activeIndexRef.current = activeIndex;
+  const activeProfileIdRef = useRef(mouse.activeProfile.id);
+  activeProfileIdRef.current = mouse.activeProfile.id;
+
   const canSend = mouse.connectionMode !== 'disconnected';
   const currentTab = tabs[activeIndex];
   const badge = statuses[mouse.connectionMode];
+  const sharedSettingsUnsent =
+    (mouse.connectionMode === 'wired' || mouse.connectionMode === 'dongle') &&
+    !mouse.liveStatus.dpiTableSent;
+  const reportedPollingRate =
+    mouse.liveStatus.pollingRate?.source === 'reported'
+      ? mouse.liveStatus.pollingRate.value
+      : null;
 
   useEffect(() => {
     document.documentElement.dataset.theme = light ? 'light' : 'dark';
     try { localStorage.setItem(themeKey, light ? 'light' : 'dark'); } catch { /* Still usable for this page. */ }
   }, [light]);
 
-  function showTab(index: number) {
-    const next = (index + tabs.length) % tabs.length;
-    if (next === activeIndex) return;
-    setDirection(index > activeIndex ? 1 : -1);
+  const showTab = useCallback((index: number) => {
+    const current = activeIndexRef.current;
+    const next = ((index % tabs.length) + tabs.length) % tabs.length;
+    if (next === current) return;
+    activeIndexRef.current = next;
+    setDirection(index > current ? 1 : -1);
     setActiveIndex(next);
-  }
+    setVisitedTabs((prev) => prev | (1 << next));
+  }, []);
+
+  const {
+    applyManually,
+    sendButtonsAndMacros,
+    connectTelemetryPipe,
+    refreshLiveStatus,
+    importConfig,
+  } = mouse;
+
+  const handleSelectSlot = useCallback((slot: number) => {
+    setSelectedSlot(slot);
+  }, []);
+
+  const handlePreviewSelectSlot = useCallback((slot: number) => {
+    setSelectedSlot(slot);
+    showTab(2);
+  }, [showTab]);
+
+  const handleManualTuningApply = useCallback((kind: 'dpi' | 'sensor' | 'polling' | 'power') => {
+    void applyManually(kind);
+  }, [applyManually]);
+
+  const handleManualButtonsApply = useCallback(() => {
+    void sendButtonsAndMacros();
+  }, [sendButtonsAndMacros]);
+
+  const handlePairTelemetry = useCallback(() => {
+    void connectTelemetryPipe();
+  }, [connectTelemetryPipe]);
+
+  const handleRefreshStatus = useCallback(() => {
+    void refreshLiveStatus();
+  }, [refreshLiveStatus]);
+
+  const handleCloseSettings = useCallback(() => {
+    setSettingsOpen(false);
+  }, []);
+
+  const handleImportConfig = useCallback((data: unknown) => {
+    importConfig(data, activeProfileIdRef.current);
+  }, [importConfig]);
 
   function commitRename() {
     if (editingName === null) return;
-    mouse.renameActiveProfile(editingName);
+    mouse.renameActiveProfile(editingName.slice(0, MAX_PROFILE_NAME_LENGTH));
     setEditingName(null);
   }
-
-  const tuningProps = {
-    config: mouse.config,
-    autoApply: mouse.autoApply,
-    canSend,
-    isBusy: mouse.isBusy,
-    onPatch: mouse.patchConfig,
-    sharedSettingsUnsent: (mouse.connectionMode === 'wired' || mouse.connectionMode === 'dongle') && !mouse.liveStatus.dpiTableSent,
-    onManualApply: (kind: 'dpi' | 'sensor' | 'polling' | 'power') => void mouse.applyManually(kind),
-  };
-  const mappingProps = { ...tuningProps, onManualApply: () => void mouse.sendButtonsAndMacros() };
 
   return (
     <div className="app-shell">
@@ -128,12 +176,20 @@ export default function App() {
             <label htmlFor="profile-select">Profile</label>
             <div className="profile-inputs">
               {editingName !== null ? (
-                <input id="profile-select" type="text" aria-label="Profile name" autoFocus value={editingName}
-                  onChange={(event) => setEditingName(event.target.value)} onBlur={commitRename}
+                <input
+                  id="profile-select"
+                  type="text"
+                  aria-label="Profile name"
+                  autoFocus
+                  maxLength={MAX_PROFILE_NAME_LENGTH}
+                  value={editingName}
+                  onChange={(event) => setEditingName(event.target.value.slice(0, MAX_PROFILE_NAME_LENGTH))}
+                  onBlur={commitRename}
                   onKeyDown={(event) => {
                     if (event.key === 'Enter') commitRename();
                     if (event.key === 'Escape') setEditingName(null);
-                  }} />
+                  }}
+                />
               ) : (
                 <div className="profile-select-wrap">
                   <select id="profile-select" value={mouse.activeProfile.id}
@@ -143,21 +199,36 @@ export default function App() {
                   <ChevronDown size={16} aria-hidden="true" />
                 </div>
               )}
-              <button className="btn icon-control" aria-label="Create new profile" title="New profile"
-                onClick={() => mouse.createProfile(`Profile ${mouse.profiles.length + 1}`)}><Plus size={15} /></button>
+              <button
+                className="btn icon-control"
+                aria-label="Create new profile"
+                title="New profile"
+                disabled={mouse.profiles.length >= MAX_PROFILES}
+                onClick={() => {
+                  if (mouse.profiles.length < MAX_PROFILES) {
+                    mouse.createProfile(`Profile ${mouse.profiles.length + 1}`);
+                  }
+                }}
+              >
+                <Plus size={15} />
+              </button>
               <button className="btn icon-control" aria-label="Rename active profile" title="Rename profile"
                 onClick={() => setEditingName(mouse.activeProfile.name)}><Edit3 size={14} /></button>
               <button className="btn icon-control" aria-label="Delete active profile" title="Delete profile"
                 disabled={mouse.profiles.length < 2} onClick={mouse.deleteActiveProfile}><Trash2 size={14} /></button>
             </div>
           </div>
-          <MousePreview testing={testingMouse} connectionMode={mouse.connectionMode}
-            hasTelemetryPipe={mouse.hasTelemetryPipe} liveStatus={mouse.liveStatus}
+          <MousePreview
+            testing={testingMouse}
+            connectionMode={mouse.connectionMode}
+            hasTelemetryPipe={mouse.hasTelemetryPipe}
+            liveStatus={mouse.liveStatus}
             isBusy={mouse.isBusy}
             selectedSlot={currentTab.id === 'buttons' ? selectedSlot : null}
-            onSelectSlot={(slot) => { setSelectedSlot(slot); showTab(2); }}
-            onPairTelemetry={() => void mouse.connectTelemetryPipe()}
-            onRefreshStatus={() => void mouse.refreshLiveStatus()} />
+            onSelectSlot={handlePreviewSelectSlot}
+            onPairTelemetry={handlePairTelemetry}
+            onRefreshStatus={handleRefreshStatus}
+          />
         </aside>
 
         <main className="configuration-deck" aria-label="Mouse settings">
@@ -192,13 +263,55 @@ export default function App() {
             {tabs.map(({ id }, index) => (
               <div key={id} id={`pane-${id}`} role="tabpanel" aria-labelledby={`tab-${id}`} tabIndex={0}
                 hidden={index !== activeIndex} className={`deck-panel ${direction < 0 ? 'from-left' : ''}`}>
-                {index === activeIndex && (
+                {(visitedTabs & (1 << index)) !== 0 && (
                   <>
-                    {id === 'dpi' && <DpiPanel key={mouse.activeProfile.id} {...tuningProps} />}
-                    {id === 'device' && <DevicePanel {...tuningProps}
-                      reportedPollingRate={mouse.liveStatus.pollingRate?.source === 'reported' ? mouse.liveStatus.pollingRate.value : null} />}
-                    {id === 'buttons' && <ButtonsPanel {...mappingProps} selectedSlot={selectedSlot} onSelectSlot={setSelectedSlot} />}
-                    {id === 'macros' && <MacroEditorPanel key={mouse.activeProfile.id} {...mappingProps} />}
+                    {id === 'dpi' && (
+                      <DpiPanel
+                        config={mouse.config}
+                        autoApply={mouse.autoApply}
+                        canSend={canSend}
+                        isBusy={mouse.isBusy}
+                        sharedSettingsUnsent={sharedSettingsUnsent}
+                        onPatch={mouse.patchConfig}
+                        onManualApply={handleManualTuningApply}
+                      />
+                    )}
+                    {id === 'device' && (
+                      <DevicePanel
+                        config={mouse.config}
+                        autoApply={mouse.autoApply}
+                        canSend={canSend}
+                        isBusy={mouse.isBusy}
+                        sharedSettingsUnsent={sharedSettingsUnsent}
+                        reportedPollingRate={reportedPollingRate}
+                        onPatch={mouse.patchConfig}
+                        onManualApply={handleManualTuningApply}
+                      />
+                    )}
+                    {id === 'buttons' && (
+                      <ButtonsPanel
+                        config={mouse.config}
+                        selectedSlot={selectedSlot}
+                        autoApply={mouse.autoApply}
+                        canSend={canSend}
+                        isBusy={mouse.isBusy}
+                        onSelectSlot={handleSelectSlot}
+                        onPatch={mouse.patchConfig}
+                        onManualApply={handleManualButtonsApply}
+                      />
+                    )}
+                    {id === 'macros' && (
+                      <MacroEditorPanel
+                        config={mouse.config}
+                        profileId={mouse.activeProfile.id}
+                        isActive={currentTab.id === 'macros'}
+                        autoApply={mouse.autoApply}
+                        canSend={canSend}
+                        isBusy={mouse.isBusy}
+                        onPatch={mouse.patchConfig}
+                        onManualApply={handleManualButtonsApply}
+                      />
+                    )}
                   </>
                 )}
               </div>
@@ -230,9 +343,16 @@ export default function App() {
       </footer>
 
       <ConnectionSupport dialogRef={support} contributionRef={contribute} />
-      <SettingsModal isOpen={settingsOpen} profileName={mouse.activeProfile.name} config={mouse.config}
-        autoApply={mouse.autoApply} onClose={() => setSettingsOpen(false)} onToggleAutoApply={mouse.setAutoApply}
-        onImportConfig={(data) => mouse.importConfig(data, mouse.activeProfile.id)} onResetProfile={mouse.resetToFactoryDefaults} />
+      <SettingsModal
+        isOpen={settingsOpen}
+        profileName={mouse.activeProfile.name}
+        config={mouse.config}
+        autoApply={mouse.autoApply}
+        onClose={handleCloseSettings}
+        onToggleAutoApply={mouse.setAutoApply}
+        onImportConfig={handleImportConfig}
+        onResetProfile={mouse.resetToFactoryDefaults}
+      />
     </div>
   );
 }
