@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_MOUSE_CONFIG } from './constants';
+import {
+  DEFAULT_MOUSE_CONFIG,
+  MAX_DPI,
+  MAX_MACROS,
+  MAX_MACRO_STEPS,
+  MAX_TEXT_LENGTH,
+  MAX_WIRE_MACRO_DELAY_MS,
+  MIN_DPI,
+} from './constants';
 import {
   buildButtonMapUpdate,
   buildButtonsInner,
@@ -8,12 +16,14 @@ import {
   buildLightPowerDebounceInner,
   buildMacroPackets,
   buildPollingInner,
+  clamp,
   formatHexBytes,
+  parseHexRgb,
   parseInputReport,
   toWebHidReport04Payload,
   wrapFrame64,
 } from './mouseProtocol';
-import { parseProfileConfig } from './profileConfig';
+import { parseProfileConfig, snapDpi } from './profileConfig';
 import type { MouseConfig } from '../types/mouse';
 
 function hexToBytes(hex: string): number[] {
@@ -261,6 +271,242 @@ describe('Eweadn M9 Mini-Ultra Protocol — Live Frida Golden Vectors', () => {
       kind: 'battery',
       batteryPercent: 100,
       isCharging: false,
+    });
+  });
+
+  it('guards clamp, snapDpi, and parseHexRgb against NaN, Infinity, whitespace, and invalid inputs', () => {
+    expect(clamp(Number.NaN, 5, 10)).toBe(5);
+    expect(clamp(-Infinity, 5, 10)).toBe(5);
+    expect(clamp(Infinity, 5, 10)).toBe(10);
+    expect(clamp(7.6, 5, 10)).toBe(8);
+
+    expect(snapDpi(Number.NaN)).toBe(MIN_DPI);
+    expect(snapDpi(Infinity)).toBe(MIN_DPI);
+    expect(snapDpi(-Infinity)).toBe(MIN_DPI);
+    expect(snapDpi(-100)).toBe(MIN_DPI);
+    expect(snapDpi(99999)).toBe(MAX_DPI);
+    expect(snapDpi(824)).toBe(800);
+    expect(snapDpi(825)).toBe(850);
+
+    expect(parseHexRgb('  #1a2B3c \t')).toEqual([0x1a, 0x2b, 0x3c]);
+    expect(parseHexRgb('00ff80')).toEqual([0x00, 0xff, 0x80]);
+    expect(parseHexRgb('#ABCDEF')).toEqual([0xab, 0xcd, 0xef]);
+    expect(parseHexRgb('#123')).toEqual([0xff, 0x00, 0x00]);
+    expect(parseHexRgb('##112233')).toEqual([0xff, 0x00, 0x00]);
+    expect(parseHexRgb('#12345g')).toEqual([0xff, 0x00, 0x00]);
+    expect(parseHexRgb('\x00112233')).toEqual([0xff, 0x00, 0x00]);
+    expect(parseHexRgb('')).toEqual([0xff, 0x00, 0x00]);
+  });
+
+  it('saturates macro delays monotonically at MAX_WIRE_MACRO_DELAY_MS (25599 ms) without wrapping', () => {
+    const packets = buildMacroPackets(0, {
+      id: 'm-sat',
+      name: 'Saturation',
+      loopMode: 0,
+      loopCount: 1,
+      steps: [
+        { kind: 'key', code: 0x04, label: 'A', direction: 'down', delayMs: 25599 },
+        { kind: 'key', code: 0x04, label: 'A', direction: 'up', delayMs: 25600 },
+        { kind: 'key', code: 0x05, label: 'B', direction: 'down', delayMs: 1_000_000 },
+        { kind: 'key', code: 0x06, label: 'C', direction: 'up', delayMs: Number.NaN },
+      ],
+    });
+    expect(packets).toHaveLength(1);
+    const { inner } = packets[0];
+    expect(inner[8]).toBe(7); // 2 + 2 + 2 + 1 logical units
+    expect([...inner.slice(9, 13)]).toEqual([99, 0x04, 255, 0x03]);
+    expect([...inner.slice(13, 17)]).toEqual([99 | 0x80, 0x04, 255, 0x03]);
+    expect([...inner.slice(17, 21)]).toEqual([99, 0x05, 255, 0x03]);
+    expect([...inner.slice(21, 23)]).toEqual([2 | 0x80, 0x06]);
+  });
+
+  it('handles exact 98-byte fit, 96+4-byte spill, and continuation slot-256 overflow', () => {
+    const shortStep = { kind: 'key' as const, code: 0x04, label: 'A', direction: 'down' as const, delayMs: 10 };
+    const longStep = { kind: 'key' as const, code: 0x05, label: 'B', direction: 'up' as const, delayMs: 250 };
+
+    // Exact 98-byte fit: 49 * 2 = 98 bytes, single packet without continuation marker.
+    const exactFit = buildMacroPackets(0, {
+      id: 'm-98',
+      name: 'Exact 98',
+      loopMode: 0,
+      loopCount: 1,
+      steps: Array.from({ length: 49 }, () => shortStep),
+    });
+    expect(exactFit).toHaveLength(1);
+    expect(exactFit[0].inner[8]).toBe(49);
+    expect([...exactFit[0].inner.slice(107, 109)]).toEqual([0x00, 0x00]);
+
+    // 96 + 4-byte spill: 48 short steps (96 bytes) + 1 long step (4 bytes) -> continuation at 9 + 96 = 105.
+    const spill = buildMacroPackets(0, {
+      id: 'm-96-4',
+      name: 'Spill 96+4',
+      loopMode: 0,
+      loopCount: 1,
+      steps: [...Array.from({ length: 48 }, () => shortStep), longStep],
+    });
+    expect(spill).toHaveLength(2);
+    expect(spill[0].inner[2]).toBe(0);
+    expect(spill[0].inner[8]).toBe(48);
+    expect([...spill[0].inner.slice(105, 107)]).toEqual([1, 0xfe]);
+    expect(spill[1].inner[2]).toBe(1);
+    expect(spill[1].inner[8]).toBe(2);
+    expect([...spill[1].inner.slice(9, 13)]).toEqual([50 | 0x80, 0x05, 2, 0x03]);
+
+    // Continuation slot-256 overflow from startSlotIndex = 255.
+    expect(() =>
+      buildMacroPackets(255, {
+        id: 'm-overflow',
+        name: 'Overflow',
+        loopMode: 0,
+        loopCount: 1,
+        steps: [...Array.from({ length: 48 }, () => shortStep), longStep],
+      })
+    ).toThrow('available macro slot addresses');
+  });
+
+  it('enforces button safety, caps, __proto__ safety, non-shared defaults, and readBinding normalization in parseProfileConfig', () => {
+    const cfg = cloneDefault();
+
+    // Left-Click safety inside parseProfileConfig.
+    const noLeftClick = cloneDefault();
+    noLeftClick.buttons[0].actionId = 0x00;
+    noLeftClick.buttons[7].actionId = 0x01;
+    expect(() => parseProfileConfig(noLeftClick)).toThrow('physical mouse button');
+
+    // Missing macro reference inside parseProfileConfig.
+    const badMacroRef = cloneDefault();
+    badMacroRef.buttons[5] = { slotIndex: 5, actionId: 0x11, macroId: 'does-not-exist' };
+    expect(() => parseProfileConfig(badMacroRef)).toThrow('existing macro');
+
+    // Bounded caps: macros count, steps count, delay bounds/rounding, text lengths.
+    const tooManyMacros = cloneDefault();
+    tooManyMacros.macros = Array.from({ length: MAX_MACROS + 1 }, (_, i) => ({
+      id: `m-${i}`,
+      name: `Macro ${i}`,
+      loopMode: 0,
+      loopCount: 1,
+      steps: [],
+    }));
+    expect(() => parseProfileConfig(tooManyMacros)).toThrow('button map or macro list');
+
+    const tooManySteps = cloneDefault();
+    tooManySteps.macros[0].steps = Array.from({ length: MAX_MACRO_STEPS + 1 }, () => ({
+      kind: 'key' as const,
+      code: 0x04,
+      label: 'A',
+      direction: 'down' as const,
+      delayMs: 10,
+    }));
+    expect(() => parseProfileConfig(tooManySteps)).toThrow('Invalid macro 1');
+
+    const overMaxDelay = cloneDefault();
+    overMaxDelay.macros[0].steps[0].delayMs = MAX_WIRE_MACRO_DELAY_MS + 1;
+    expect(() => parseProfileConfig(overMaxDelay)).toThrow('Invalid step 1');
+
+    const longId = cloneDefault();
+    longId.macros[0].id = 'x'.repeat(MAX_TEXT_LENGTH + 1);
+    expect(() => parseProfileConfig(longId)).toThrow('Invalid macro 1');
+
+    const longName = cloneDefault();
+    longName.macros[0].name = 'n'.repeat(MAX_TEXT_LENGTH + 1);
+    expect(() => parseProfileConfig(longName)).toThrow('Invalid macro 1');
+
+    const longStepLabel = cloneDefault();
+    longStepLabel.macros[0].steps[0].label = 'L'.repeat(33);
+    expect(() => parseProfileConfig(longStepLabel)).toThrow('Invalid step 1');
+
+    const fractionalDelay = cloneDefault();
+    fractionalDelay.macros[0].steps[0].delayMs = 25.6;
+    expect(parseProfileConfig(fractionalDelay).macros[0].steps[0].delayMs).toBe(26);
+
+    // __proto__ payload safety and inherited property rejection.
+    const protoPayload = JSON.parse(
+      JSON.stringify({
+        dpiStages: cfg.dpiStages,
+        pollingRateHz: 1000,
+      }).replace('}', ',"__proto__":{"polluted":true,"pollingRateHz":125}}')
+    ) as Record<string, unknown>;
+    const parsedProto = parseProfileConfig(protoPayload);
+    expect((Object.prototype as Record<string, unknown>).polluted).toBeUndefined();
+    expect(Object.hasOwn(parsedProto, 'polluted')).toBe(false);
+    expect(parsedProto.pollingRateHz).toBe(1000);
+
+    // Omitted optional arrays do not share references with DEFAULT_MOUSE_CONFIG.
+    expect(parsedProto.buttons).not.toBe(DEFAULT_MOUSE_CONFIG.buttons);
+    expect(parsedProto.buttons[0]).not.toBe(DEFAULT_MOUSE_CONFIG.buttons[0]);
+    expect(parsedProto.macros).not.toBe(DEFAULT_MOUSE_CONFIG.macros);
+    expect(parsedProto.macros[0]).not.toBe(DEFAULT_MOUSE_CONFIG.macros[0]);
+
+    // readBinding normalization: strip stale custom shortcut fields and default missing customKeyCode.
+    const bindingNorm = cloneDefault();
+    bindingNorm.buttons[1] = {
+      slotIndex: 1,
+      actionId: 0x02,
+      customKeyCode: 0x0e,
+      customModifierMask: 0x03,
+    };
+    bindingNorm.buttons[5] = { slotIndex: 5, actionId: 0x10 };
+    bindingNorm.buttons[6] = { slotIndex: 6, actionId: 0x10, customModifierMask: 0x04 };
+    const normalized = parseProfileConfig(bindingNorm);
+    expect(normalized.buttons[1].customKeyCode).toBeUndefined();
+    expect(normalized.buttons[1].customModifierMask).toBeUndefined();
+    expect(normalized.buttons[5]).toMatchObject({
+      slotIndex: 5,
+      actionId: 0x10,
+      customKeyCode: 0x04,
+      customModifierMask: 0,
+    });
+    expect(normalized.buttons[6]).toMatchObject({
+      slotIndex: 6,
+      actionId: 0x10,
+      customKeyCode: 0x04,
+      customModifierMask: 0x04,
+    });
+  });
+
+  it('handles RX edge cases: sleep/wake, full/invalid battery, out-of-range DPI, short buffers, and offset DataView', () => {
+    expect(parseInputReport(0x03, new Uint8Array([0x3c, 0x50, 0x00]))).toMatchObject({
+      kind: 'sleep',
+      isAsleep: true,
+    });
+    expect(parseInputReport(0x03, new Uint8Array([0x3c, 0x50, 0x01]))).toMatchObject({
+      kind: 'sleep',
+      isAsleep: false,
+    });
+    expect(parseInputReport(0x03, new Uint8Array([0x3c, 0x40, 0x02, 0x00]))).toMatchObject({
+      kind: 'battery',
+      batteryPercent: 100,
+      isFull: true,
+      isCharging: false,
+    });
+    expect(parseInputReport(0x03, new Uint8Array([0x3c, 0x40, 0x01, 0x00]))).toMatchObject({
+      kind: 'unknown',
+      rawCode: 0x40,
+    });
+    expect(parseInputReport(0x03, new Uint8Array([0x3c, 0x40, 0x01, 0x65]))).toMatchObject({
+      kind: 'unknown',
+      rawCode: 0x40,
+    });
+    expect(parseInputReport(0x03, new Uint8Array([0x3c, 0x10, 0x00]))).toMatchObject({
+      kind: 'unknown',
+      rawCode: 0x10,
+    });
+    expect(parseInputReport(0x03, new Uint8Array([0x3c, 0x10, 0x07]))).toMatchObject({
+      kind: 'unknown',
+      rawCode: 0x10,
+    });
+
+    // Short buffers and unexpected report IDs return null.
+    expect(parseInputReport(0x03, new Uint8Array([0x3c, 0x10]))).toBeNull();
+    expect(parseInputReport(0x00, new Uint8Array([0x03, 0x3c, 0x10]))).toBeNull();
+    expect(parseInputReport(0x04, new Uint8Array([0x3c, 0x10, 0x01]))).toBeNull();
+
+    // Offset DataView inside a larger backing ArrayBuffer.
+    const backing = new Uint8Array([0xaa, 0xbb, 0x3c, 0x10, 0x03, 0x00, 0xff]);
+    const view = new DataView(backing.buffer, 2, 4);
+    expect(parseInputReport(0x03, view)).toMatchObject({
+      kind: 'dpi',
+      activeDpiStage: 2,
     });
   });
 });

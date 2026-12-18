@@ -1,125 +1,54 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  DEFAULT_MOUSE_CONFIG,
-  DEFAULT_PROFILES,
-  HID_COLLECTIONS,
-  MOUSE_PID_DONGLE,
-  MOUSE_PID_WIRED,
-  MOUSE_VID,
-  REPORT_ID_TX,
+  DEFAULT_MOUSE_CONFIG, HID_COLLECTIONS, MAX_PROFILES, MAX_TEXT_LENGTH,
+  MOUSE_PID_DONGLE, MOUSE_PID_WIRED, MOUSE_VID, REPORT_ID_TX,
 } from '../protocol/constants';
 import {
-  buildButtonMapUpdate,
-  buildDpiSensorInner,
-  buildHandshakeInner,
-  buildLightPowerDebounceInner,
-  buildPollingInner,
-  parseInputReport,
-  toWebHidReport04Payload,
-  wrapFrame64,
+  buildButtonMapUpdate, buildDpiSensorInner, buildHandshakeInner, buildLightPowerDebounceInner,
+  buildPollingInner, parseInputReport, toWebHidReport04Payload, wrapFrame64,
 } from '../protocol/mouseProtocol';
 import { parseProfileConfig } from '../protocol/profileConfig';
 import type {
-  ConnectionMode,
-  HidDeviceSummary,
-  MouseConfig,
-  MouseLiveStatus,
-  MouseProfile,
-  MouseReading,
-  PacketLogEntry,
-  SyncState,
+  ConnectionMode, HidDeviceSummary, MouseConfig, MouseLiveStatus, MouseProfile,
+  MouseReading, PacketLogEntry, PollingRateHz, SyncState,
 } from '../types/mouse';
+import {
+  createWorkspacePersister, getActiveProfile, loadStoredWorkspace,
+  withActiveConfig, type StoredWorkspace,
+} from './workspaceStorage';
 
-const WORKSPACE_STORAGE_KEY = 'eweadn-m9-web:workspace:v2';
-const LEGACY_CONFIG_KEY = 'eweadn-m9-web:config:v1';
+const PACKET_LOG_CAPACITY = 120;
 
-interface StoredWorkspace {
-  activeProfileId: string;
-  autoApplyEnabled: boolean;
-  profiles: MouseProfile[];
+export type AutoSyncKind = 'dpi' | 'sensor' | 'power' | 'polling' | 'buttons' | 'all';
+
+const EMPTY_LIVE_STATUS: MouseLiveStatus = {
+  batteryPercent: null, isCharging: false, isFull: false, isAsleep: false,
+  dpiStage: null, dpiTableSent: null, pollingRate: null, lastRxAt: null,
+};
+
+interface MouseSession {
+  demo: boolean;
+  ready: boolean;
+  tx: HIDDevice | null;
+  rx: HIDDevice | null;
+  txUsesNumbered04: boolean;
+  txReportId: number;
+  pairingTelemetry: boolean;
+  pendingJobs: number;
+  waveHadError: boolean;
+  waveRan: boolean;
+  txOpening?: Promise<void>;
+  rxOpening?: Promise<void>;
+  dpiReports?: number;
+  pollingReports?: number;
+  dpiSensorSent?: MouseConfig;
+  activeDpiStage?: number;
 }
 
-function normalizeStoredConfig(partial?: Partial<MouseConfig>): MouseConfig {
-  try {
-    return parseProfileConfig({ ...DEFAULT_MOUSE_CONFIG, ...partial });
-  } catch {
-    return structuredClone(DEFAULT_MOUSE_CONFIG);
-  }
-}
-
-function isUneditedLegacyPreset(profile: MouseProfile): boolean {
-  const baseline = structuredClone(DEFAULT_MOUSE_CONFIG);
-  baseline.dpiStages[5].dpi = 5000;
-  switch (profile.id) {
-    case 'profile-desktop':
-      if (profile.name !== 'Desktop') return false;
-      break;
-    case 'profile-fps':
-      if (profile.name !== 'FPS Esports') return false;
-      Object.assign(baseline, { pollingRateHz: 4000, rippleControl: false, keyDebounceMs: 2, sleepMinutes: 5 });
-      break;
-    case 'profile-work':
-      if (profile.name !== 'Work & Edit') return false;
-      Object.assign(baseline, { activeDpiStage: 2, pollingRateHz: 1000, rippleControl: false,
-        keyDebounceMs: 4, lightOffMinutes: 5, sleepMinutes: 15 });
-      break;
-    default:
-      return false;
-  }
-  return JSON.stringify(profile.config) === JSON.stringify(parseProfileConfig(baseline));
-}
-
-function loadStoredWorkspace(): StoredWorkspace {
-  try {
-    const raw = localStorage.getItem(WORKSPACE_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<StoredWorkspace>;
-      if (Array.isArray(parsed.profiles) && parsed.profiles.length > 0) {
-        const legacyStages = parsed.profiles.some((profile) => profile?.config?.dpiStages?.length === 8);
-        const storedProfiles = parsed.profiles.map((p, idx) => ({
-          id: typeof p?.id === 'string' && p.id ? p.id : `profile-${idx}`,
-          name: typeof p?.name === 'string' && p.name ? p.name : `Profile ${idx + 1}`,
-          config: normalizeStoredConfig(p?.config),
-        }));
-        const profiles = legacyStages
-          ? [...structuredClone(DEFAULT_PROFILES), ...storedProfiles.filter((profile, index) => {
-              const original = parsed.profiles?.[index]?.config;
-              const usedExtraStage = (original?.activeDpiStage ?? 0) >= 6 ||
-                Array.isArray(original?.dpiStages) && original.dpiStages.slice(6).some((stage) => stage?.enabled);
-              return !profile.id.startsWith('preset-') && (usedExtraStage || !isUneditedLegacyPreset(profile));
-            })]
-          : storedProfiles;
-        const activeId = profiles.some((p) => p.id === parsed.activeProfileId)
-          ? (parsed.activeProfileId as string)
-          : profiles[0].id;
-        return {
-          activeProfileId: activeId,
-          autoApplyEnabled: parsed.autoApplyEnabled === true,
-          profiles,
-        };
-      }
-    }
-    const legacy = localStorage.getItem(LEGACY_CONFIG_KEY);
-    if (legacy) {
-      const migrated = normalizeStoredConfig(JSON.parse(legacy) as Partial<MouseConfig>);
-      const profiles = structuredClone(DEFAULT_PROFILES);
-      profiles[0].config = migrated;
-      return {
-        activeProfileId: profiles[0].id,
-        autoApplyEnabled: false,
-        profiles,
-      };
-    }
-  } catch {
-    // Fall through to clean defaults
-  }
-  const fresh = structuredClone(DEFAULT_PROFILES);
-  return {
-    activeProfileId: fresh[0].id,
-    autoApplyEnabled: false,
-    profiles: fresh,
-  };
-}
+const createSession = (demo: boolean, ready = demo): MouseSession => ({
+  demo, ready, tx: null, rx: null, txUsesNumbered04: true, txReportId: REPORT_ID_TX,
+  pairingTelemetry: false, pendingJobs: 0, waveHadError: false, waveRan: false,
+});
 
 function summarizeDevice(device: HIDDevice): HidDeviceSummary {
   return {
@@ -142,46 +71,25 @@ function nowTimestamp(): string {
   return d.toTimeString().slice(0, 8) + '.' + d.getMilliseconds().toString().padStart(3, '0');
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-function hasCollection(device: HIDDevice, usagePage: number, usage?: number): boolean {
-  return device.collections.some(
-    (c) => c.usagePage === usagePage && (usage === undefined || c.usage === usage)
+const hasCollection = (device: HIDDevice, usagePage: number, usage?: number) =>
+  device.collections.some((c) => c.usagePage === usagePage && (usage === undefined || c.usage === usage));
+
+function resolveTxTransport(device: HIDDevice): { txUsesNumbered04: boolean; txReportId: number } {
+  const configCol = device.collections.find(
+    (c) => c.usagePage === HID_COLLECTIONS.configUsagePage && c.usage === HID_COLLECTIONS.configUsage
   );
+  const outputIds = (configCol?.outputReports ?? []).map((r) => r.reportId ?? 0);
+  const txUsesNumbered04 = outputIds.includes(REPORT_ID_TX) || outputIds.length === 0;
+  return { txUsesNumbered04, txReportId: txUsesNumbered04 ? REPORT_ID_TX : (outputIds[0] ?? 0) };
 }
 
-export type AutoSyncKind = 'dpi' | 'sensor' | 'power' | 'polling' | 'buttons' | 'all';
-
-const EMPTY_LIVE_STATUS: MouseLiveStatus = {
-  batteryPercent: null,
-  isCharging: false,
-  isFull: false,
-  isAsleep: false,
-  dpiStage: null,
-  dpiTableSent: null,
-  pollingRate: null,
-  lastRxAt: null,
-};
-
-interface MouseSession {
-  demo: boolean;
-  ready: boolean;
-  tx: HIDDevice | null;
-  rx: HIDDevice | null;
-  txOpening?: Promise<void>;
-  rxOpening?: Promise<void>;
-  dpiReports?: number;
-  pollingReports?: number;
-  dpiSensorSent?: MouseConfig;
-  activeDpiStage?: number;
-}
-
-function resolveDpiSensorSettings(session: MouseSession, kind: 'dpi' | 'sensor' | 'all', target: MouseConfig): MouseConfig {
+function resolveDpiSensorSettings(
+  session: MouseSession, kind: 'dpi' | 'sensor' | 'all', target: MouseConfig
+): MouseConfig {
   const sent = session.dpiSensorSent;
   if (!sent || kind === 'all') return target;
-
   if (kind === 'sensor') {
     return {
       ...target,
@@ -191,47 +99,37 @@ function resolveDpiSensorSettings(session: MouseSession, kind: 'dpi' | 'sensor' 
         : sent.activeDpiStage,
     };
   }
-
   return {
     ...target,
-    lodMm: sent.lodMm,
-    motionSync: sent.motionSync,
-    angleSnapping: sent.angleSnapping,
-    rippleControl: sent.rippleControl,
+    lodMm: sent.lodMm, motionSync: sent.motionSync,
+    angleSnapping: sent.angleSnapping, rippleControl: sent.rippleControl,
   };
 }
 
 function afterSend<T>(
-  current: MouseReading<T> | null,
-  sent: T,
-  receivedDuringSend: boolean
+  current: MouseReading<T> | null, sent: T, receivedDuringSend: boolean
 ): MouseReading<T> {
   if (current?.source === 'reported' && (receivedDuringSend || current.value === sent)) return current;
+  if (current?.source === 'sent' && current.value === sent) return current;
   return { value: sent, source: 'sent' };
 }
 
-function getActiveProfile(workspace: StoredWorkspace): MouseProfile {
-  return workspace.profiles.find((p) => p.id === workspace.activeProfileId) ?? workspace.profiles[0];
-}
-
-function withActiveConfig(workspace: StoredWorkspace, config: MouseConfig): StoredWorkspace {
-  return {
-    ...workspace,
-    profiles: workspace.profiles.map((p) => p.id === workspace.activeProfileId ? { ...p, config } : p),
-  };
-}
-
 export function useWebHidMouse() {
-  const [workspace, setWorkspace] = useState<StoredWorkspace>(loadStoredWorkspace);
+  const needsInitialPersistRef = useRef(false);
+  const [workspace, setWorkspace] = useState<StoredWorkspace>(() => {
+    const loaded = loadStoredWorkspace();
+    needsInitialPersistRef.current = loaded.needsPersist;
+    return loaded.workspace;
+  });
   const workspaceRef = useRef(workspace);
+  const [persister] = useState(() => createWorkspacePersister(() => workspaceRef.current));
+
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>('disconnected');
   const [isConnecting, setIsConnecting] = useState(false);
-  const [deviceSummaries, setDeviceSummaries] = useState<HidDeviceSummary[]>([]);
   const [hasTelemetryPipe, setHasTelemetryPipe] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [syncState, setSyncState] = useState<SyncState>('idle');
-  const [packetLog, setPacketLog] = useState<PacketLogEntry[]>([]);
   const [liveStatus, setLiveStatus] = useState(EMPTY_LIVE_STATUS);
 
   const activeProfile = getActiveProfile(workspace);
@@ -241,7 +139,11 @@ export function useWebHidMouse() {
   const closingRef = useRef<Promise<void>>(Promise.resolve());
   const queueRef = useRef<Promise<void>>(Promise.resolve());
   const nextLogId = useRef(1);
-  const autoWrites = useRef(new Map<AutoSyncKind, { timer?: number }>());
+  const packetLogRef = useRef({
+    entries: new Array<PacketLogEntry | undefined>(PACKET_LOG_CAPACITY), head: 0, count: 0,
+  });
+  const deviceSummariesRef = useRef<HidDeviceSummary[]>([]);
+  const autoWrites = useRef(new Map<AutoSyncKind, { timer?: number; started?: boolean }>());
 
   const cancelAutoWrites = useCallback((kind: AutoSyncKind = 'all') => {
     for (const [pendingKind, pending] of autoWrites.current) {
@@ -251,86 +153,101 @@ export function useWebHidMouse() {
     }
   }, []);
 
-  const commitWorkspace = useCallback((next: StoredWorkspace) => {
+  const commitWorkspace = useCallback((
+    next: StoredWorkspace, persist: 'debounced' | 'immediate' = 'immediate'
+  ) => {
     // Keep consecutive edits in order even when React batches their renders.
     workspaceRef.current = next;
     setWorkspace(next);
-  }, []);
+    if (persist === 'immediate') {
+      persister.markDirty();
+      persister.flush();
+    } else {
+      persister.schedule();
+    }
+  }, [persister]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(workspace));
-    } catch {
-      // Ignore storage quota issues
+    if (needsInitialPersistRef.current) {
+      needsInitialPersistRef.current = false;
+      persister.markDirty();
+      persister.flush();
     }
-  }, [workspace]);
+    const onPageHide = () => persister.flush();
+    const onVisibilityChange = () => { if (document.visibilityState === 'hidden') persister.flush(); };
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      persister.flush();
+      persister.dispose();
+    };
+  }, [persister]);
 
-  const appendLog = useCallback(
-    (
-      direction: 'TX' | 'RX',
-      command: string,
-      reportId: number,
-      rawBytes: ArrayLike<number>,
-      summary: string
-    ) => {
-      const entry: PacketLogEntry = {
-        id: nextLogId.current++,
-        timestamp: nowTimestamp(),
-        direction,
-        command,
-        reportId,
-        raw64: Array.from(rawBytes, (b) => b & 0xff),
-        summary,
-      };
-      setPacketLog((prev) => [entry, ...prev].slice(0, 120));
-    },
-    []
-  );
+  const appendLog = useCallback((
+    direction: 'TX' | 'RX', command: string, reportId: number, rawBytes: ArrayLike<number>, summary: string
+  ) => {
+    const ring = packetLogRef.current;
+    ring.entries[ring.head] = {
+      id: nextLogId.current++, timestamp: nowTimestamp(), direction, command, reportId,
+      raw64: Array.from(rawBytes, (b) => b & 0xff), summary,
+    };
+    ring.head = (ring.head + 1) % PACKET_LOG_CAPACITY;
+    if (ring.count < PACKET_LOG_CAPACITY) ring.count++;
+  }, []);
 
-  const applyInputReport = useCallback(
-    (session: MouseSession, event: HIDInputReportEvent) => {
-      const bytes = new Uint8Array(
-        event.data.buffer,
-        event.data.byteOffset,
-        event.data.byteLength
-      );
-      const parsed = parseInputReport(event.reportId, bytes);
-      if (!parsed) return;
+  const getPacketLog = useCallback((): PacketLogEntry[] => {
+    const { entries, head, count } = packetLogRef.current;
+    const snapshot = new Array<PacketLogEntry>(count);
+    for (let i = 0; i < count; i++) {
+      snapshot[i] = entries[(head - 1 - i + PACKET_LOG_CAPACITY) % PACKET_LOG_CAPACITY]!;
+    }
+    return snapshot;
+  }, []);
 
-      if (parsed.activeDpiStage !== undefined) {
-        session.dpiReports = (session.dpiReports ?? 0) + 1;
-        session.activeDpiStage = parsed.activeDpiStage;
+  const getDeviceSummaries = useCallback((): HidDeviceSummary[] => deviceSummariesRef.current.slice(), []);
+
+  const applyInputReport = useCallback((session: MouseSession, event: HIDInputReportEvent) => {
+    const bytes = new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength);
+    const parsed = parseInputReport(event.reportId, bytes);
+    if (!parsed) return;
+
+    if (parsed.activeDpiStage !== undefined) {
+      session.dpiReports = (session.dpiReports ?? 0) + 1;
+      session.activeDpiStage = parsed.activeDpiStage;
+    }
+    if (parsed.pollingRateHz !== undefined) session.pollingReports = (session.pollingReports ?? 0) + 1;
+
+    appendLog('RX', `0x3C/${parsed.rawCode.toString(16).padStart(2, '0')}`, event.reportId,
+      [event.reportId, ...bytes.slice(0, 15)], parsed.summary);
+
+    setLiveStatus((prev) => {
+      const batteryPercent = parsed.batteryPercent ?? prev.batteryPercent;
+      const isCharging = parsed.isCharging ?? prev.isCharging;
+      const isFull = parsed.isFull ?? prev.isFull;
+      const isAsleep = parsed.isAsleep ?? prev.isAsleep;
+      // Allocate a fresh dpiStage object on every 0x3C/0x10 report so MousePreview pulses even with 1 stage.
+      const dpiStage: MouseReading<number> | null = parsed.activeDpiStage !== undefined
+        ? { value: parsed.activeDpiStage, source: 'reported' }
+        : prev.dpiStage;
+      const pollingRate: MouseReading<PollingRateHz> | null = parsed.pollingRateHz !== undefined
+        ? (prev.pollingRate?.source === 'reported' && prev.pollingRate.value === parsed.pollingRateHz
+            ? prev.pollingRate
+            : { value: parsed.pollingRateHz, source: 'reported' })
+        : prev.pollingRate;
+
+      if (batteryPercent === prev.batteryPercent && isCharging === prev.isCharging &&
+          isFull === prev.isFull && isAsleep === prev.isAsleep &&
+          dpiStage === prev.dpiStage && pollingRate === prev.pollingRate) {
+        return prev;
       }
-      if (parsed.pollingRateHz !== undefined) session.pollingReports = (session.pollingReports ?? 0) + 1;
-
-      appendLog(
-        'RX',
-        `0x3C/${parsed.rawCode.toString(16).padStart(2, '0')}`,
-        event.reportId,
-        [event.reportId, ...bytes.slice(0, 15)],
-        parsed.summary
-      );
-
-      setLiveStatus((prev) => ({
-        batteryPercent:
-          parsed.batteryPercent !== undefined ? parsed.batteryPercent : prev.batteryPercent,
-        isCharging: parsed.isCharging !== undefined ? parsed.isCharging : prev.isCharging,
-        isFull: parsed.isFull !== undefined ? parsed.isFull : prev.isFull,
-        isAsleep: parsed.isAsleep !== undefined ? parsed.isAsleep : prev.isAsleep,
-        dpiStage:
-          parsed.activeDpiStage !== undefined
-            ? { value: parsed.activeDpiStage, source: 'reported' }
-            : prev.dpiStage,
-        pollingRate:
-          parsed.pollingRateHz !== undefined
-            ? { value: parsed.pollingRateHz, source: 'reported' }
-            : prev.pollingRate,
-        dpiTableSent: prev.dpiTableSent,
-        lastRxAt: Date.now(),
-      }));
-    },
-    [appendLog]
-  );
+      return {
+        batteryPercent, isCharging, isFull, isAsleep, dpiStage,
+        dpiTableSent: prev.dpiTableSent, pollingRate, lastRxAt: Date.now(),
+      };
+    });
+  }, [appendLog]);
 
   const handleInputReport = useCallback((event: HIDInputReportEvent) => {
     const session = sessionRef.current;
@@ -356,61 +273,58 @@ export function useWebHidMouse() {
     const { tx, rx } = session;
     const devices = tx ? [tx] : [];
     if (rx && rx !== tx && rx.opened) devices.push(rx);
-    setDeviceSummaries(devices.map(summarizeDevice));
+    deviceSummariesRef.current = devices.map(summarizeDevice);
     setHasTelemetryPipe(Boolean(rx?.opened));
   }, []);
 
-  const sendRawFrame64 = useCallback(
-    async (session: MouseSession, commandLabel: string, frame64: Uint8Array, summary: string) => {
-      if (sessionRef.current !== session) return;
-      if (session.demo) {
-        appendLog('TX', commandLabel, REPORT_ID_TX, frame64, `[Demo] ${summary}`);
-        return;
-      }
-
-      const dev = session.tx;
-      if (!dev?.opened) throw new Error('Mouse configuration interface is not connected.');
-
-      const configCol = dev.collections.find(
-        (c) => c.usagePage === HID_COLLECTIONS.configUsagePage && c.usage === HID_COLLECTIONS.configUsage
-      );
-      const outputIds = (configCol?.outputReports ?? []).map((r) => r.reportId ?? 0);
-      const usesNumbered04 = outputIds.includes(REPORT_ID_TX) || outputIds.length === 0;
-
-      if (usesNumbered04) {
-        await dev.sendReport(REPORT_ID_TX, toWebHidReport04Payload(frame64));
-      } else {
-        await dev.sendReport(outputIds[0] ?? 0, frame64);
-      }
-
-      if (sessionRef.current === session) appendLog('TX', commandLabel, REPORT_ID_TX, frame64, summary);
-    },
-    [appendLog]
-  );
+  const sendRawFrame64 = useCallback(async (
+    session: MouseSession, commandLabel: string, frame64: Uint8Array, summary: string
+  ) => {
+    if (sessionRef.current !== session) return;
+    if (session.demo) {
+      appendLog('TX', commandLabel, REPORT_ID_TX, frame64, `[Demo] ${summary}`);
+      return;
+    }
+    const dev = session.tx;
+    if (!dev?.opened) throw new Error('Mouse configuration interface is not connected.');
+    const payload = session.txUsesNumbered04 ? toWebHidReport04Payload(frame64) : frame64;
+    await dev.sendReport(session.txReportId, payload);
+    if (sessionRef.current === session) appendLog('TX', commandLabel, session.txReportId, frame64, summary);
+  }, [appendLog]);
 
   const enqueue = useCallback((
-    session: MouseSession,
-    task: () => Promise<void>,
-    shouldRun: () => boolean = () => true
+    session: MouseSession, task: () => Promise<void>, shouldRun: () => boolean = () => true
   ) => {
+    session.pendingJobs++;
     const next = queueRef.current.then(async () => {
-      if (sessionRef.current !== session || !shouldRun()) return false;
-      setIsBusy(true);
-      setSyncState('syncing');
-      setLastError(null);
       try {
+        if (sessionRef.current !== session || !shouldRun()) return false;
+        if (!session.waveRan) {
+          session.waveRan = true;
+          session.waveHadError = false;
+          setIsBusy(true);
+          setSyncState('syncing');
+          setLastError(null);
+        }
         await task();
-        if (sessionRef.current !== session) return false;
-        setSyncState('synced');
-        return true;
+        return sessionRef.current === session;
       } catch (err) {
-        if (sessionRef.current === session) {
+        if (sessionRef.current === session && !session.waveHadError) {
+          session.waveHadError = true;
           setLastError(err instanceof Error ? err.message : String(err));
-          setSyncState('error');
         }
         return false;
       } finally {
-        if (sessionRef.current === session) setIsBusy(false);
+        session.pendingJobs--;
+        if (session.pendingJobs === 0 && session.waveRan) {
+          const hadError = session.waveHadError;
+          session.waveRan = false;
+          session.waveHadError = false;
+          if (sessionRef.current === session) {
+            setIsBusy(false);
+            setSyncState(hadError ? 'error' : 'synced');
+          }
+        }
       }
     });
     queueRef.current = next.then(() => undefined, () => undefined);
@@ -427,7 +341,7 @@ export function useWebHidMouse() {
     setIsBusy(false);
     setSyncState('idle');
     setHasTelemetryPipe(false);
-    setDeviceSummaries([]);
+    deviceSummariesRef.current = [];
     setLiveStatus(EMPTY_LIVE_STATUS);
 
     if (!session) return closingRef.current;
@@ -435,11 +349,13 @@ export function useWebHidMouse() {
     for (const device of devices) device?.removeEventListener('inputreport', handleInputReport);
     const closing = Promise.allSettled([closingRef.current, session.txOpening, session.rxOpening])
       .then(async () => {
-        await Promise.allSettled([...devices].map((device) => device?.opened ? device.close() : undefined));
+        await Promise.allSettled([...devices].map((device) => (device?.opened ? device.close() : undefined)));
       });
     closingRef.current = closing;
     return closing;
   }, [cancelAutoWrites, handleInputReport]);
+
+  useEffect(() => () => { void disconnect(); }, [disconnect]);
 
   useEffect(() => {
     if (!('hid' in navigator)) return;
@@ -454,9 +370,7 @@ export function useWebHidMouse() {
         session.rx = null;
         setLiveStatus((prev) => ({
           ...EMPTY_LIVE_STATUS,
-          dpiStage: prev.dpiStage,
-          dpiTableSent: prev.dpiTableSent,
-          pollingRate: prev.pollingRate,
+          dpiStage: prev.dpiStage, dpiTableSent: prev.dpiTableSent, pollingRate: prev.pollingRate,
         }));
         refreshSummaries(session);
       }
@@ -473,7 +387,7 @@ export function useWebHidMouse() {
       return;
     }
 
-    const session: MouseSession = { demo: false, ready: false, tx: null, rx: null };
+    const session = createSession(false, false);
     sessionRef.current = session;
     setIsConnecting(true);
     try {
@@ -481,18 +395,10 @@ export function useWebHidMouse() {
         filters: [MOUSE_PID_DONGLE, MOUSE_PID_WIRED].flatMap((productId) => [
           [HID_COLLECTIONS.configUsagePage, HID_COLLECTIONS.configUsage],
           [HID_COLLECTIONS.eventUsagePage, HID_COLLECTIONS.eventUsage],
-        ].map(([usagePage, usage]) => ({
-          vendorId: MOUSE_VID,
-          productId,
-          usagePage,
-          usage,
-        }))),
+        ].map(([usagePage, usage]) => ({ vendorId: MOUSE_VID, productId, usagePage, usage }))),
       });
       if (sessionRef.current !== session) return;
-      if (picked.length === 0) {
-        void disconnect();
-        return;
-      }
+      if (picked.length === 0) { void disconnect(); return; }
       const candidates = picked.filter((device) =>
         device.vendorId === MOUSE_VID &&
         (device.productId === MOUSE_PID_DONGLE || device.productId === MOUSE_PID_WIRED) &&
@@ -509,6 +415,7 @@ export function useWebHidMouse() {
         await session.txOpening;
       }
       if (sessionRef.current !== session) return;
+      Object.assign(session, resolveTxTransport(device));
 
       // Chromium returns the interfaces from this one physical device selection.
       // Start listening before the handshake so initial reports are observable.
@@ -540,27 +447,24 @@ export function useWebHidMouse() {
       if (sessionRef.current !== session) return;
       void disconnect();
       const msg = err instanceof Error ? err.message : String(err);
-      if (/access denied|failed to open/i.test(msg)) {
-        setLastError('Windows could not open the mouse. Close Mouse.exe from the system tray and try again.');
-      } else {
-        setLastError(msg);
-      }
+      setLastError(/access denied|failed to open/i.test(msg)
+        ? 'Windows could not open the mouse. Close Mouse.exe from the system tray and try again.'
+        : msg);
       setSyncState('error');
     }
   }, [attachTelemetry, disconnect, enqueue, refreshSummaries, sendRawFrame64]);
 
   const connectTelemetryPipe = useCallback(async () => {
     const session = sessionRef.current;
-    if (!('hid' in navigator) || !session?.ready || !session.tx || session.rx) return;
+    if (!('hid' in navigator) || !session?.ready || !session.tx || session.rx || session.pairingTelemetry) return;
+    session.pairingTelemetry = true;
     const { vendorId, productId } = session.tx;
     setLastError(null);
     try {
       const picked = await navigator.hid.requestDevice({
         filters: [{
-          vendorId,
-          productId,
-          usagePage: HID_COLLECTIONS.eventUsagePage,
-          usage: HID_COLLECTIONS.eventUsage,
+          vendorId, productId,
+          usagePage: HID_COLLECTIONS.eventUsagePage, usage: HID_COLLECTIONS.eventUsage,
         }],
       });
       if (sessionRef.current !== session || session.rx || picked.length === 0) return;
@@ -571,6 +475,8 @@ export function useWebHidMouse() {
       if (candidates.length !== 1 || differentMouse) {
         throw new Error('Choose the telemetry device for the same USB-C or wireless connection.');
       }
+      await closingRef.current;
+      if (sessionRef.current !== session || session.rx) return;
       await attachTelemetry(session, candidates[0]);
       if (sessionRef.current === session) {
         refreshSummaries(session);
@@ -579,6 +485,8 @@ export function useWebHidMouse() {
       }
     } catch (err) {
       if (sessionRef.current === session) setLastError(err instanceof Error ? err.message : String(err));
+    } finally {
+      session.pairingTelemetry = false;
     }
   }, [attachTelemetry, enqueue, refreshSummaries, sendRawFrame64]);
 
@@ -591,31 +499,23 @@ export function useWebHidMouse() {
 
   const enterDemoMode = useCallback(() => {
     if (sessionRef.current) return;
-    sessionRef.current = { demo: true, ready: true, tx: null, rx: null };
+    sessionRef.current = createSession(true, true);
     setLastError(null);
     setConnectionMode('demo');
     setSyncState('synced');
-    setLiveStatus({
-      ...EMPTY_LIVE_STATUS,
-      batteryPercent: 84,
-      lastRxAt: Date.now(),
-    });
+    setLiveStatus({ ...EMPTY_LIVE_STATUS, batteryPercent: 84, lastRxAt: Date.now() });
     appendLog('TX', '0x0C Handshake', REPORT_ID_TX, wrapFrame64(buildHandshakeInner()), '[Demo] Virtual mouse connected');
   }, [appendLog]);
 
   const sendConfigUpdate = useCallback(async (
-    session: MouseSession,
-    kind: AutoSyncKind,
-    target: MouseConfig
+    session: MouseSession, kind: AutoSyncKind, target: MouseConfig
   ) => {
     // Build and validate the full button update before transmitting any part of a profile.
     const buttonUpdate = kind === 'all' || kind === 'buttons' ? buildButtonMapUpdate(target) : null;
     const send = (label: string, inner: Uint8Array, summary: string) =>
       sendRawFrame64(session, label, wrapFrame64(inner), summary);
 
-    if (kind === 'all') {
-      await send('0x0C Handshake', buildHandshakeInner(), 'Profile sync handshake');
-    }
+    if (kind === 'all') await send('0x0C Handshake', buildHandshakeInner(), 'Profile sync handshake');
     if (kind === 'all' || kind === 'dpi' || kind === 'sensor') {
       const dpiReports = session.dpiReports;
       const settings = resolveDpiSensorSettings(session, kind, target);
@@ -625,11 +525,14 @@ export function useWebHidMouse() {
         const receivedDuringSend = session.dpiReports !== dpiReports;
         session.dpiSensorSent = settings;
         if (!receivedDuringSend) session.activeDpiStage = settings.activeDpiStage;
-        if (!session.demo) setLiveStatus((prev) => ({
-          ...prev,
-          dpiStage: afterSend(prev.dpiStage, settings.activeDpiStage, receivedDuringSend),
-          dpiTableSent: settings.dpiStages,
-        }));
+        if (!session.demo) {
+          setLiveStatus((prev) => {
+            const dpiStage = afterSend(prev.dpiStage, settings.activeDpiStage, receivedDuringSend);
+            return dpiStage === prev.dpiStage && prev.dpiTableSent === settings.dpiStages
+              ? prev
+              : { ...prev, dpiStage, dpiTableSent: settings.dpiStages };
+          });
+        }
       }
     }
     if (kind === 'all' || kind === 'power') {
@@ -642,10 +545,10 @@ export function useWebHidMouse() {
         `Sent ${target.pollingRateHz} Hz polling rate`);
       if (!session.demo && sessionRef.current === session) {
         const receivedDuringSend = session.pollingReports !== pollingReports;
-        setLiveStatus((prev) => ({
-          ...prev,
-          pollingRate: afterSend(prev.pollingRate, target.pollingRateHz, receivedDuringSend),
-        }));
+        setLiveStatus((prev) => {
+          const pollingRate = afterSend(prev.pollingRate, target.pollingRateHz, receivedDuringSend);
+          return pollingRate === prev.pollingRate ? prev : { ...prev, pollingRate };
+        });
       }
     }
     if (!buttonUpdate) return;
@@ -667,31 +570,26 @@ export function useWebHidMouse() {
     await send('0x08 Button Map', buttonUpdate.inner, 'Updated 18-slot hardware button mapping table');
   }, [sendRawFrame64]);
 
-  const scheduleAutoApply = useCallback((
-    kind: AutoSyncKind,
-    target: MouseProfile,
-    debounceMs = 0
-  ) => {
+  const scheduleAutoApply = useCallback((kind: AutoSyncKind, target: MouseProfile, debounceMs = 0) => {
     cancelAutoWrites(kind);
     const session = sessionRef.current;
     if (!workspaceRef.current.autoApplyEnabled || !session?.ready) return;
 
-    const pending: { timer?: number } = {};
+    const pending: { timer?: number; started?: boolean } = {};
     autoWrites.current.set(kind, pending);
     const isCurrent = () => autoWrites.current.get(kind) === pending &&
       workspaceRef.current.activeProfileId === target.id;
     const queueWrite = () => {
       if (!isCurrent() || sessionRef.current !== session) return;
-      void enqueue(session, () => sendConfigUpdate(session, kind, target.config), isCurrent)
-        .then(() => {
-          if (autoWrites.current.get(kind) === pending) autoWrites.current.delete(kind);
-        });
+      void enqueue(session, () => {
+        pending.started = true;
+        return sendConfigUpdate(session, kind, target.config);
+      }, isCurrent).then(() => {
+        if (autoWrites.current.get(kind) === pending) autoWrites.current.delete(kind);
+      });
     };
-    if (kind !== 'all' && debounceMs > 0) {
-      pending.timer = window.setTimeout(queueWrite, debounceMs);
-    } else {
-      queueWrite();
-    }
+    if (kind !== 'all' && debounceMs > 0) pending.timer = window.setTimeout(queueWrite, debounceMs);
+    else queueWrite();
   }, [cancelAutoWrites, enqueue, sendConfigUpdate]);
 
   const applyManually = useCallback((kind: AutoSyncKind) => {
@@ -707,59 +605,66 @@ export function useWebHidMouse() {
   const sendButtonsAndMacros = useCallback(() => applyManually('buttons'), [applyManually]);
 
   const patchConfig = useCallback((
-    updater: (prev: MouseConfig) => MouseConfig,
-    syncKind?: AutoSyncKind,
-    debounceMs = 0
+    updater: (prev: MouseConfig) => MouseConfig, syncKind?: AutoSyncKind, debounceMs = 0
   ) => {
     const current = workspaceRef.current;
     const profile = getActiveProfile(current);
     const nextConfig = updater(profile.config);
     if (nextConfig === profile.config) return;
-    commitWorkspace(withActiveConfig(current, nextConfig));
+    commitWorkspace(withActiveConfig(current, nextConfig), 'debounced');
     if (syncKind) scheduleAutoApply(syncKind, { ...profile, config: nextConfig }, debounceMs);
   }, [commitWorkspace, scheduleAutoApply]);
 
   const importConfig = useCallback((data: unknown, profileId: string) => {
-    if (workspaceRef.current.activeProfileId !== profileId) {
+    const current = workspaceRef.current;
+    if (current.activeProfileId !== profileId) {
       throw new Error('The active profile changed. Open its settings to import into that profile.');
     }
     const imported = parseProfileConfig(data);
     buildButtonMapUpdate(imported);
-    patchConfig(() => imported, 'all');
-  }, [patchConfig]);
+    const profile = getActiveProfile(current);
+    commitWorkspace(withActiveConfig(current, imported), 'immediate');
+    scheduleAutoApply('all', { ...profile, config: imported });
+  }, [commitWorkspace, scheduleAutoApply]);
 
   const switchProfile = useCallback((profileId: string) => {
     const current = workspaceRef.current;
     if (profileId === current.activeProfileId) return;
     const target = current.profiles.find((p) => p.id === profileId);
     if (!target) return;
-    commitWorkspace({ ...current, activeProfileId: profileId });
+    commitWorkspace({ ...current, activeProfileId: profileId }, 'immediate');
     scheduleAutoApply('all', target);
   }, [commitWorkspace, scheduleAutoApply]);
 
   const createProfile = useCallback((name: string) => {
     const current = workspaceRef.current;
+    if (current.profiles.length >= MAX_PROFILES) {
+      setLastError(`Maximum of ${MAX_PROFILES} profiles reached. Delete a profile before creating another.`);
+      return;
+    }
+    const pendingKinds = [...autoWrites.current.entries()]
+      .filter(([, pending]) => !pending.started)
+      .map(([kind]) => kind);
     const profile: MouseProfile = {
       id: crypto.randomUUID(),
-      name: name.trim() || `Profile ${current.profiles.length + 1}`,
+      name: (name.trim() || `Profile ${current.profiles.length + 1}`).slice(0, MAX_TEXT_LENGTH),
       config: structuredClone(getActiveProfile(current).config),
     };
-    commitWorkspace({
-      ...current,
-      activeProfileId: profile.id,
-      profiles: [...current.profiles, profile],
-    });
-    scheduleAutoApply('all', profile);
-  }, [commitWorkspace, scheduleAutoApply]);
+    commitWorkspace({ ...current, activeProfileId: profile.id, profiles: [...current.profiles, profile] }, 'immediate');
+    cancelAutoWrites();
+    if (pendingKinds.includes('all')) scheduleAutoApply('all', profile);
+    else for (const kind of pendingKinds) scheduleAutoApply(kind, profile);
+  }, [cancelAutoWrites, commitWorkspace, scheduleAutoApply]);
 
   const renameActiveProfile = useCallback((newName: string) => {
-    const clean = newName.trim();
+    const clean = newName.trim().slice(0, MAX_TEXT_LENGTH);
     if (!clean) return;
     const current = workspaceRef.current;
+    if (clean === getActiveProfile(current).name) return;
     commitWorkspace({
       ...current,
-      profiles: current.profiles.map((p) => p.id === current.activeProfileId ? { ...p, name: clean } : p),
-    });
+      profiles: current.profiles.map((p) => (p.id === current.activeProfileId ? { ...p, name: clean } : p)),
+    }, 'immediate');
   }, [commitWorkspace]);
 
   const deleteActiveProfile = useCallback(() => {
@@ -767,49 +672,31 @@ export function useWebHidMouse() {
     if (current.profiles.length <= 1) return;
     const profiles = current.profiles.filter((p) => p.id !== current.activeProfileId);
     const next = profiles[0];
-    commitWorkspace({ ...current, activeProfileId: next.id, profiles });
+    commitWorkspace({ ...current, activeProfileId: next.id, profiles }, 'immediate');
     scheduleAutoApply('all', next);
   }, [commitWorkspace, scheduleAutoApply]);
 
   const setAutoApply = useCallback((enabled: boolean) => {
+    if (workspaceRef.current.autoApplyEnabled === enabled) return;
     if (!enabled) cancelAutoWrites();
-    commitWorkspace({ ...workspaceRef.current, autoApplyEnabled: enabled });
+    commitWorkspace({ ...workspaceRef.current, autoApplyEnabled: enabled }, 'immediate');
   }, [cancelAutoWrites, commitWorkspace]);
 
   const resetToFactoryDefaults = useCallback(() => {
-    patchConfig(() => structuredClone(DEFAULT_MOUSE_CONFIG), 'all');
-  }, [patchConfig]);
+    const current = workspaceRef.current;
+    const profile = getActiveProfile(current);
+    const fresh = structuredClone(DEFAULT_MOUSE_CONFIG);
+    commitWorkspace(withActiveConfig(current, fresh), 'immediate');
+    scheduleAutoApply('all', { ...profile, config: fresh });
+  }, [commitWorkspace, scheduleAutoApply]);
 
   return {
-    config,
-    profiles: workspace.profiles,
-    activeProfile,
-    autoApply: workspace.autoApplyEnabled,
-    setAutoApply,
-    switchProfile,
-    createProfile,
-    renameActiveProfile,
-    deleteActiveProfile,
-    importConfig,
-    patchConfig,
-    connectionMode,
-    deviceSummaries,
-    hasTelemetryPipe,
-    lastError,
-    isConnecting,
-    isBusy,
-    syncState,
-    packetLog,
-    liveStatus,
+    config, profiles: workspace.profiles, activeProfile, autoApply: workspace.autoApplyEnabled,
+    setAutoApply, switchProfile, createProfile, renameActiveProfile, deleteActiveProfile,
+    importConfig, patchConfig, connectionMode, getDeviceSummaries, hasTelemetryPipe,
+    lastError, isConnecting, isBusy, syncState, getPacketLog, liveStatus,
     webHidSupported: typeof navigator !== 'undefined' && 'hid' in navigator,
-    connect,
-    connectTelemetryPipe,
-    refreshLiveStatus,
-    disconnect,
-    enterDemoMode,
-    sendButtonsAndMacros,
-    applyManually,
-    syncAllSettings,
-    resetToFactoryDefaults,
+    connect, connectTelemetryPipe, refreshLiveStatus, disconnect, enterDemoMode,
+    sendButtonsAndMacros, applyManually, syncAllSettings, resetToFactoryDefaults,
   };
 }
