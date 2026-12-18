@@ -96,7 +96,7 @@ The app includes editable Work, Gaming, and Esports starter profiles. See [prese
 
 ### Report a USB-C issue
 
-Open **USB-C under investigation** in the footer. Unplug the 2.4 GHz receiver, try **Connect Mouse** over USB-C, and note whether the mouse charges, moves, clicks, or appears in the browser chooser. Set `VITE_GITHUB_REPOSITORY` to `owner/repository` at build time to enable the direct GitHub Issues link in the dialog.
+Open **USB-C under investigation** in the footer. Unplug the 2.4 GHz receiver, test USB-C wired mode (`0x1D57:0xFA7F`), and click **Report USB-C Test on GitHub** to submit a structured report (or follow the hardware test procedure to investigate and open a pull request). Forks can override the default `MeHashOnHold/eweadn-m9-web` link target with `VITE_GITHUB_REPOSITORY=owner/repository` at build time.
 
 ## Documentation
 

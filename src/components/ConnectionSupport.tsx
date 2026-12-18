@@ -1,22 +1,67 @@
-import { memo, useState, type FormEvent, type RefObject } from 'react';
-import { Download, X } from 'lucide-react';
-import agentGuideUrl from '../../AGENTS.md?url';
-import contributionGuideUrl from '../../CONTRIBUTING.md?url';
+import { memo, type MouseEvent, type RefObject } from 'react';
+import { ExternalLink, GitFork, X } from 'lucide-react';
 
-function parseRepositoryUrl(raw: string | undefined): string | undefined {
+export const DEFAULT_GITHUB_REPOSITORY = 'MeHashOnHold/eweadn-m9-web';
+
+export function parseRepositoryUrl(
+  raw: string | undefined,
+  fallback = DEFAULT_GITHUB_REPOSITORY
+): string {
   const repository = raw?.trim();
-  if (!repository || !/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
-    return undefined;
+  if (repository && /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
+    const segments = repository.split('/');
+    if (segments.length === 2 && !segments.some((segment) => segment === '.' || segment === '..')) {
+      return `https://github.com/${repository}`;
+    }
   }
-  const segments = repository.split('/');
-  if (segments.length !== 2 || segments.some((segment) => segment === '.' || segment === '..')) {
-    return undefined;
+  return `https://github.com/${fallback}`;
+}
+
+export function detectBrowserSummary(
+  userAgent = typeof navigator !== 'undefined' ? navigator.userAgent : '',
+  webHidSupported = typeof navigator !== 'undefined' && 'hid' in navigator
+): string {
+  const browserMatch =
+    userAgent.match(/Edg\/(\d+)/) ??
+    userAgent.match(/OPR\/(\d+)/) ??
+    userAgent.match(/Chrome\/(\d+)/) ??
+    userAgent.match(/Firefox\/(\d+)/) ??
+    userAgent.match(/Version\/(\d+).*Safari\//);
+
+  let browser = 'Unknown browser';
+  if (browserMatch) {
+    const [matched, version] = browserMatch;
+    if (matched.startsWith('Edg/')) browser = `Edge ${version}`;
+    else if (matched.startsWith('OPR/')) browser = `Opera ${version}`;
+    else if (matched.startsWith('Chrome/')) browser = `Chrome ${version}`;
+    else if (matched.startsWith('Firefox/')) browser = `Firefox ${version}`;
+    else browser = `Safari ${version}`;
   }
-  return `https://github.com/${repository}`;
+
+  return `${browser} · WebHID ${webHidSupported ? 'available' : 'unavailable'}`;
+}
+
+export function buildUsbCReportUrl(repoUrl: string, browserSummary = detectBrowserSummary()): string {
+  const params = new URLSearchParams({
+    template: 'usb-c-report.yml',
+    browser: browserSummary,
+  });
+  return `${repoUrl}/issues/new?${params.toString()}`;
 }
 
 export const projectUrl = parseRepositoryUrl(import.meta.env.VITE_GITHUB_REPOSITORY);
-const issuesUrl = projectUrl && `${projectUrl}/issues/new`;
+const forkUrl = `${projectUrl}/fork`;
+const issuesUrl = `${projectUrl}/issues`;
+const contributingUrl = `${projectUrl}/blob/main/CONTRIBUTING.md`;
+const hardwareTestUrl = `${contributingUrl}#physical-hardware-test-procedure`;
+const protocolUrl = `${projectUrl}/blob/main/docs/PROTOCOL.md`;
+const roadmapUrl = `${projectUrl}/blob/main/docs/ROADMAP.md`;
+
+function closeOnBackdropClick(event: MouseEvent<HTMLDialogElement>) {
+  if (event.target === event.currentTarget) {
+    event.currentTarget.close();
+  }
+}
 
 export const ConnectionSupport = memo(function ConnectionSupport({
   dialogRef,
@@ -25,88 +70,121 @@ export const ConnectionSupport = memo(function ConnectionSupport({
   dialogRef: RefObject<HTMLDialogElement | null>;
   contributionRef: RefObject<HTMLDialogElement | null>;
 }) {
-  const [description, setDescription] = useState('');
+  const usbCReportUrl = buildUsbCReportUrl(projectUrl);
 
-  function downloadReport(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const details = description.trim();
-    if (!details) return;
-
-    const report = new Blob([`Eweadn M9 Mini-Ultra — USB-C wired-mode report\n\n${details}\n`], {
-      type: 'text/plain;charset=utf-8',
-    });
-    const url = URL.createObjectURL(report);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'eweadn-m9-usb-c-report.txt';
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
-  return (<>
-    <dialog ref={dialogRef} className="modal-card" aria-labelledby="support-heading">
-      <header className="modal-header">
-        <h2 id="support-heading" className="atelier-title">Report a USB-C issue</h2>
-        <form method="dialog">
-          <button className="btn btn-sm" aria-label="Close help"><X size={15} /></button>
-        </form>
-      </header>
-      <div className="connection-support-content">
-        <p>The mouse may charge over USB-C but stop moving or clicking when the receiver is unplugged. If wired input fails, use the 2.4 GHz receiver.</p>
-        <form className="wired-report" onSubmit={downloadReport}>
-          <label htmlFor="wired-report-description">What happened with the receiver unplugged?</label>
-          <p id="wired-report-help">
-            Include your OS, browser, and what worked or failed over USB-C. You can also share a successful wired test.
-          </p>
-          <textarea
-            id="wired-report-description"
-            aria-describedby="wired-report-help"
-            rows={4}
-            maxLength={4000}
-            required
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-          />
-          <div className="wired-report-actions">
-            <button className="btn" type="submit" disabled={!description.trim()}>
-              <Download size={15} aria-hidden="true" />
-              Download report
+  return (
+    <>
+      <dialog
+        ref={dialogRef}
+        className="modal-card"
+        aria-labelledby="support-heading"
+        onClick={closeOnBackdropClick}
+      >
+        <header className="modal-header">
+          <h2 id="support-heading" className="atelier-title">USB-C wired mode</h2>
+          <form method="dialog">
+            <button className="btn btn-sm" aria-label="Close USB-C help">
+              <X size={15} aria-hidden="true" />
             </button>
-            {issuesUrl && (
-              <a className="btn" href={issuesUrl} target="_blank" rel="noopener noreferrer">
-                Write a GitHub issue
+          </form>
+        </header>
+        <div className="connection-support-content">
+          <p>
+            The mouse may charge over USB-C but stop moving or clicking when the 2.4 GHz receiver
+            is unplugged. Use the 2.4 GHz receiver if wired input fails.
+          </p>
+
+          <section className="support-section">
+            <h3>1. Share a test result on GitHub</h3>
+            <p>
+              Unplug the 2.4 GHz receiver and let us know what worked or failed over USB-C. Working
+              wired reports are just as useful as failures.
+            </p>
+            <div className="support-actions">
+              <a
+                className="btn btn-sm btn-primary"
+                href={usbCReportUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <ExternalLink size={14} aria-hidden="true" />
+                Report USB-C Test on GitHub
               </a>
-            )}
-          </div>
-          <p>{issuesUrl
-            ? 'Review your download, then share it in a GitHub issue.'
-            : 'Download a draft to post once the project’s GitHub issue tracker is available.'}</p>
-        </form>
-      </div>
-    </dialog>
-    <dialog ref={contributionRef} className="modal-card" aria-labelledby="contribution-heading">
-      <header className="modal-header">
-        <h2 id="contribution-heading" className="atelier-title">Contribute to the project</h2>
-        <form method="dialog">
-          <button className="btn btn-sm" aria-label="Close contribution guide"><X size={15} aria-hidden="true" /></button>
-        </form>
-      </header>
-      <div className="connection-support-content">
-        <ol>
-          <li>Fork the project on GitHub and create a branch for your change.</li>
-          <li>Read the contribution guide. If you use a coding agent, give it the agent handbook.</li>
-          <li>Run <code>npm test</code> and <code>npm run build</code>, then open a pull request with your results.</li>
-        </ol>
-        <div className="wired-report-actions">
-          {projectUrl && (
-            <a href={projectUrl} target="_blank" rel="noopener noreferrer">
-              Open repository
-            </a>
-          )}
-          <a href={contributionGuideUrl} download="CONTRIBUTING.md">Contribution guide</a>
-          <a href={agentGuideUrl} download="AGENTS.md">Agent handbook</a>
+            </div>
+          </section>
+
+          <section className="support-section">
+            <h3>2. Help investigate &amp; send a pull request</h3>
+            <p>
+              Wired mode uses USB ID <code>0x1D57:0xFA7F</code>. If you can capture HID traces or
+              verify wired behavior on your setup, follow the hardware test guide and open a PR.
+            </p>
+            <div className="support-links">
+              <a href={hardwareTestUrl} target="_blank" rel="noopener noreferrer">
+                Hardware test procedure
+              </a>
+              <a href={protocolUrl} target="_blank" rel="noopener noreferrer">
+                Protocol spec
+              </a>
+              <a href={forkUrl} target="_blank" rel="noopener noreferrer">
+                Fork &amp; start a PR
+              </a>
+            </div>
+          </section>
         </div>
-      </div>
-    </dialog>
-  </>);
+      </dialog>
+
+      <dialog
+        ref={contributionRef}
+        className="modal-card"
+        aria-labelledby="contribution-heading"
+        onClick={closeOnBackdropClick}
+      >
+        <header className="modal-header">
+          <h2 id="contribution-heading" className="atelier-title">Contribute to the project</h2>
+          <form method="dialog">
+            <button className="btn btn-sm" aria-label="Close contribution guide">
+              <X size={15} aria-hidden="true" />
+            </button>
+          </form>
+        </header>
+        <div className="connection-support-content">
+          <p>
+            Contributions come in through pull requests. Fork the repository, test your change
+            locally, and open a PR against <code>main</code>.
+          </p>
+          <ol className="support-steps">
+            <li>Fork the repository on GitHub and create a branch for your change.</li>
+            <li>Read the contribution guide and roadmap before making edits.</li>
+            <li>
+              Run <code>npm test</code> and <code>npm run build</code>, then open a pull request
+              with your verification notes.
+            </li>
+          </ol>
+          <div className="support-actions">
+            <a
+              className="btn btn-sm btn-primary"
+              href={forkUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <GitFork size={14} aria-hidden="true" />
+              Fork &amp; Start a PR
+            </a>
+          </div>
+          <div className="support-links">
+            <a href={issuesUrl} target="_blank" rel="noopener noreferrer">
+              Open issues
+            </a>
+            <a href={contributingUrl} target="_blank" rel="noopener noreferrer">
+              Contribution guide
+            </a>
+            <a href={roadmapUrl} target="_blank" rel="noopener noreferrer">
+              Roadmap
+            </a>
+          </div>
+        </div>
+      </dialog>
+    </>
+  );
 });
