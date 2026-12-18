@@ -1,12 +1,13 @@
-import { useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import type { AutoSyncKind } from '../hooks/useWebHidMouse';
 import {
   BUTTON_ACTIONS,
   HID_KEY_OPTIONS,
   MOUSE_BUTTON_SLOTS,
+  type ButtonActionDef,
 } from '../protocol/constants';
 import { hasPhysicalLeftClick, isMacroAction, PHYSICAL_LEFT_CLICK_WARNING } from '../protocol/profileConfig';
-import type { ButtonBinding, MouseConfig } from '../types/mouse';
+import type { ButtonBinding, MacroDefinition, MouseConfig } from '../types/mouse';
 
 interface Props {
   config: MouseConfig;
@@ -24,8 +25,144 @@ interface Props {
 }
 
 const CATEGORIES = ['Basic', 'DPI', 'Special', 'Media', 'Browser', 'Shortcut'] as const;
+type ActionCategory = (typeof CATEGORIES)[number];
 
-export function ButtonsPanel({
+const PHYSICAL_SLOTS = MOUSE_BUTTON_SLOTS.filter((slot) => slot.physicalVisible);
+const ACTION_BY_ID = new Map<number, ButtonActionDef>(
+  BUTTON_ACTIONS.map((action) => [action.actionId, action])
+);
+const KEY_LABEL_BY_CODE = new Map<number, string>(
+  HID_KEY_OPTIONS.map((key) => [key.code, key.label])
+);
+const ACTIONS_BY_CATEGORY = new Map<ActionCategory, readonly ButtonActionDef[]>(
+  CATEGORIES.map((category) => [
+    category,
+    BUTTON_ACTIONS.filter((action) => action.category === category && action.actionId !== 0x17),
+  ])
+);
+const MODIFIER_BITS = [
+  { bit: 1, label: 'Ctrl' },
+  { bit: 2, label: 'Shift' },
+  { bit: 4, label: 'Alt' },
+  { bit: 8, label: 'Win' },
+] as const;
+
+function getReadableBindingLabel(
+  binding: ButtonBinding,
+  macrosById: ReadonlyMap<string, MacroDefinition>
+): string {
+  if (binding.actionId === 0x10) {
+    const mods: string[] = [];
+    const mask = binding.customModifierMask ?? 0;
+    if (mask & 1) mods.push('Ctrl');
+    if (mask & 2) mods.push('Shift');
+    if (mask & 4) mods.push('Alt');
+    if (mask & 8) mods.push('Win');
+    const key =
+      (binding.customKeyCode !== undefined ? KEY_LABEL_BY_CODE.get(binding.customKeyCode) : undefined) ?? 'Key';
+    return [...mods, key].join('+');
+  }
+  if (isMacroAction(binding.actionId)) {
+    const macro = binding.macroId ? macrosById.get(binding.macroId) : undefined;
+    return macro ? `Macro: ${macro.name}` : 'Macro';
+  }
+  return ACTION_BY_ID.get(binding.actionId)?.label ?? 'Unassigned';
+}
+
+function resolveUpdatedBinding(
+  prev: MouseConfig,
+  slotIdx: number,
+  next: Partial<ButtonBinding>
+): ButtonBinding {
+  const current = prev.buttons[slotIdx] ?? { slotIndex: slotIdx, actionId: 0x00 };
+  const updated: ButtonBinding = { ...current, ...next, slotIndex: slotIdx };
+  if (isMacroAction(updated.actionId)) {
+    const hasExisting = updated.macroId !== undefined && prev.macros.some((m) => m.id === updated.macroId);
+    updated.macroId = hasExisting ? updated.macroId : prev.macros[0]?.id;
+  } else {
+    updated.macroId = undefined;
+  }
+  return updated;
+}
+
+function isSameBinding(a: ButtonBinding | undefined, b: ButtonBinding): boolean {
+  if (!a) return false;
+  return (
+    a.slotIndex === b.slotIndex &&
+    a.actionId === b.actionId &&
+    a.customKeyCode === b.customKeyCode &&
+    a.customModifierMask === b.customModifierMask &&
+    a.macroId === b.macroId
+  );
+}
+
+function applySlotEdit(prev: MouseConfig, slotIdx: number, next: Partial<ButtonBinding>): MouseConfig {
+  const current = prev.buttons[slotIdx];
+  const updated = resolveUpdatedBinding(prev, slotIdx, next);
+  if (isSameBinding(current, updated)) return prev;
+  if (isMacroAction(updated.actionId) && !updated.macroId) return prev;
+  const buttons = prev.buttons.map((binding, index) => (index === slotIdx ? updated : binding));
+  if (!hasPhysicalLeftClick(buttons)) return prev;
+  return { ...prev, buttons };
+}
+
+interface SlotButtonProps {
+  slotIndex: number;
+  label: string;
+  bindingLabel: string;
+  isSelected: boolean;
+  onSelect: (slotIndex: number) => void;
+}
+
+const SlotButton = memo(function SlotButton({
+  slotIndex,
+  label,
+  bindingLabel,
+  isSelected,
+  onSelect,
+}: SlotButtonProps) {
+  return (
+    <button
+      type="button"
+      className={`atelier-choice row ${isSelected ? 'active' : ''}`}
+      aria-pressed={isSelected}
+      onClick={() => onSelect(slotIndex)}
+    >
+      <span style={{ fontWeight: 700, fontSize: '0.88rem' }}>{label}</span>
+      <span className="tag">{bindingLabel}</span>
+    </button>
+  );
+});
+
+interface ActionButtonProps {
+  actionId: number;
+  label: string;
+  isActive: boolean;
+  disabled: boolean;
+  onSelect: (actionId: number) => void;
+}
+
+const ActionButton = memo(function ActionButton({
+  actionId,
+  label,
+  isActive,
+  disabled,
+  onSelect,
+}: ActionButtonProps) {
+  return (
+    <button
+      type="button"
+      className={`atelier-choice row ${isActive ? 'active' : ''}`}
+      aria-pressed={isActive}
+      disabled={disabled}
+      onClick={() => onSelect(actionId)}
+    >
+      {label}
+    </button>
+  );
+});
+
+export const ButtonsPanel = memo(function ButtonsPanel({
   config,
   selectedSlot,
   autoApply,
@@ -36,77 +173,71 @@ export function ButtonsPanel({
   onManualApply,
 }: Props) {
   const [showAll18, setShowAll18] = useState(false);
-  const [guardWarning, setGuardWarning] = useState<string | null>(null);
+  const [guardWarning, setGuardWarning] = useState<{
+    slot: number;
+    config: MouseConfig;
+    message: string;
+  } | null>(null);
 
-  const visibleSlots = showAll18
-    ? MOUSE_BUTTON_SLOTS
-    : MOUSE_BUTTON_SLOTS.filter((s) => s.physicalVisible);
+  const macrosById = useMemo(
+    () => new Map(config.macros.map((macro) => [macro.id, macro])),
+    [config.macros]
+  );
 
+  const visibleSlots = showAll18 ? MOUSE_BUTTON_SLOTS : PHYSICAL_SLOTS;
   const activeBinding: ButtonBinding = config.buttons[selectedSlot] ?? {
     slotIndex: selectedSlot,
     actionId: 0x00,
   };
 
-  const getReadableBindingLabel = (binding: ButtonBinding) => {
-    if (binding.actionId === 0x10) {
-      const mods: string[] = [];
-      const mask = binding.customModifierMask ?? 0;
-      if (mask & 1) mods.push('Ctrl');
-      if (mask & 2) mods.push('Shift');
-      if (mask & 4) mods.push('Alt');
-      if (mask & 8) mods.push('Win');
-      const key = HID_KEY_OPTIONS.find((k) => k.code === binding.customKeyCode)?.label ?? 'Key';
-      return [...mods, key].join('+');
-    }
-    if (isMacroAction(binding.actionId)) {
-      const m = config.macros.find((mac) => mac.id === binding.macroId);
-      return m ? `Macro: ${m.name}` : 'Macro';
-    }
-    return BUTTON_ACTIONS.find((a) => a.actionId === binding.actionId)?.label ?? 'Unassigned';
-  };
+  const latestRef = useRef({ config, selectedSlot, activeBinding, onPatch });
+  latestRef.current = { config, selectedSlot, activeBinding, onPatch };
 
-  const updateSlot = (slotIdx: number, next: Partial<ButtonBinding>) => {
-    const edit = (prev: MouseConfig) => {
-      const buttons = prev.buttons.map((binding, index) => {
-        if (index !== slotIdx) return binding;
-        const updated = { ...binding, ...next, slotIndex: slotIdx };
-        if (isMacroAction(updated.actionId)) {
-          const macro = prev.macros.find((m) => m.id === updated.macroId) ?? prev.macros[0];
-          updated.macroId = macro?.id;
-        } else {
-          updated.macroId = undefined;
-        }
-        return updated;
+  const updateSlot = useCallback((slotIdx: number, next: Partial<ButtonBinding>) => {
+    const { config: currentConfig, selectedSlot: currentSlot, onPatch: patch } = latestRef.current;
+    const currentBinding = currentConfig.buttons[slotIdx] ?? { slotIndex: slotIdx, actionId: 0x00 };
+    const candidate = resolveUpdatedBinding(currentConfig, slotIdx, next);
+    if (isSameBinding(currentBinding, candidate)) {
+      setGuardWarning(null);
+      return;
+    }
+    const patched = applySlotEdit(currentConfig, slotIdx, next);
+    if (patched === currentConfig) {
+      setGuardWarning({
+        slot: currentSlot,
+        config: currentConfig,
+        message:
+          isMacroAction(candidate.actionId) && currentConfig.macros.length === 0
+            ? 'Create a macro before assigning it to a button.'
+            : PHYSICAL_LEFT_CLICK_WARNING,
       });
-      if (!hasPhysicalLeftClick(buttons) ||
-          (isMacroAction(buttons[slotIdx].actionId) && !buttons[slotIdx].macroId)) {
-        return prev;
-      }
-      return { ...prev, buttons };
-    };
-    if (edit(config) === config) {
-      setGuardWarning(isMacroAction(next.actionId ?? activeBinding.actionId) && config.macros.length === 0
-        ? 'Create a macro before assigning it to a button.'
-        : PHYSICAL_LEFT_CLICK_WARNING);
       return;
     }
     setGuardWarning(null);
-    onPatch(edit, 'buttons');
-  };
+    patch((prev) => (prev === currentConfig ? patched : applySlotEdit(prev, slotIdx, next)), 'buttons');
+  }, []);
 
-  function selectAction(actionId: number) {
+  const selectAction = useCallback((actionId: number) => {
+    const { selectedSlot: currentSlot, activeBinding: binding } = latestRef.current;
     const patch: Partial<ButtonBinding> = { actionId };
-    if (actionId === 0x10 && !activeBinding.customKeyCode) {
+    if (actionId === 0x10 && !binding.customKeyCode) {
       patch.customKeyCode = 0x04;
       patch.customModifierMask = 0x00;
     }
-    updateSlot(selectedSlot, patch);
-  }
+    updateSlot(currentSlot, patch);
+  }, [updateSlot]);
 
   const toggleModifier = (bit: number) => {
     const current = activeBinding.customModifierMask ?? 0;
     updateSlot(selectedSlot, { customModifierMask: current ^ bit });
   };
+
+  const activeWarning =
+    guardWarning && guardWarning.slot === selectedSlot && guardWarning.config === config
+      ? guardWarning.message
+      : null;
+  const hasNoMacros = config.macros.length === 0;
+  const hasAssignedMacro = activeBinding.macroId !== undefined && macrosById.has(activeBinding.macroId);
 
   return (
     <div className="atelier-stack button-panel">
@@ -120,13 +251,18 @@ export function ButtonsPanel({
           )}
         </div>
 
-        {guardWarning && <div className="error-banner" role="status">{guardWarning}</div>}
+        {activeWarning && <div className="error-banner" role="status">{activeWarning}</div>}
 
         <div className="atelier-split-2 button-editor">
           <div>
             <label className="button-extra-toggle">
-              <input className="device-toggle" type="checkbox" role="switch" checked={showAll18}
-                onChange={(event) => setShowAll18(event.target.checked)} />
+              <input
+                className="device-toggle"
+                type="checkbox"
+                role="switch"
+                checked={showAll18}
+                onChange={(event) => setShowAll18(event.target.checked)}
+              />
               Extra wheel and hidden slots
             </label>
             <div className="button-slot-list">
@@ -135,38 +271,38 @@ export function ButtonsPanel({
                   slotIndex: slot.slotIndex,
                   actionId: 0,
                 };
-                const isSelected = selectedSlot === slot.slotIndex;
                 return (
-                  <button
+                  <SlotButton
                     key={slot.slotIndex}
-                    className={`atelier-choice row ${isSelected ? 'active' : ''}`}
-                    aria-pressed={isSelected}
-                    onClick={() => onSelectSlot(slot.slotIndex)}
-                  >
-                    <span style={{ fontWeight: 700, fontSize: '0.88rem' }}>{slot.label}</span>
-                    <span className="tag">{getReadableBindingLabel(binding)}</span>
-                  </button>
+                    slotIndex={slot.slotIndex}
+                    label={slot.label}
+                    bindingLabel={getReadableBindingLabel(binding, macrosById)}
+                    isSelected={selectedSlot === slot.slotIndex}
+                    onSelect={onSelectSlot}
+                  />
                 );
               })}
             </div>
           </div>
 
           <div className="atelier-subpanel">
-            <h3 className="button-edit-heading">{MOUSE_BUTTON_SLOTS[selectedSlot]?.label ?? `Button ${selectedSlot + 1}`}</h3>
+            <h3 className="button-edit-heading">
+              {MOUSE_BUTTON_SLOTS[selectedSlot]?.label ?? `Button ${selectedSlot + 1}`}
+            </h3>
             <div className="button-action-list" role="group" aria-label="Button actions">
               {CATEGORIES.map((category) => (
                 <div className="button-action-group" key={category}>
                   <h4>{category}</h4>
-                  {BUTTON_ACTIONS.filter((action) => action.category === category && action.actionId !== 0x17)
-                    .map(({ actionId, label }) => (
-                      <button type="button" key={actionId}
-                        className={`atelier-choice row ${activeBinding.actionId === actionId ? 'active' : ''}`}
-                        aria-pressed={activeBinding.actionId === actionId}
-                        disabled={isMacroAction(actionId) && config.macros.length === 0}
-                        onClick={() => selectAction(actionId)}>
-                        {label}
-                      </button>
-                    ))}
+                  {(ACTIONS_BY_CATEGORY.get(category) ?? []).map(({ actionId, label }) => (
+                    <ActionButton
+                      key={actionId}
+                      actionId={actionId}
+                      label={label}
+                      isActive={activeBinding.actionId === actionId}
+                      disabled={isMacroAction(actionId) && hasNoMacros}
+                      onSelect={selectAction}
+                    />
+                  ))}
                 </div>
               ))}
             </div>
@@ -177,12 +313,7 @@ export function ButtonsPanel({
                   Custom Key Combination
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
-                  {[
-                    { bit: 1, label: 'Ctrl' },
-                    { bit: 2, label: 'Shift' },
-                    { bit: 4, label: 'Alt' },
-                    { bit: 8, label: 'Win' },
-                  ].map((m) => (
+                  {MODIFIER_BITS.map((m) => (
                     <button
                       key={m.bit}
                       type="button"
@@ -215,7 +346,7 @@ export function ButtonsPanel({
                 <div style={{ fontWeight: 700, fontSize: '0.84rem', marginBottom: 8 }}>
                   Assign Macro
                 </div>
-                {config.macros.length === 0 ? (
+                {hasNoMacros ? (
                   <div style={{ fontSize: '0.8rem', color: 'var(--warn)' }}>
                     No macros created yet. Open the Macros tab to record or create one.
                   </div>
@@ -223,10 +354,10 @@ export function ButtonsPanel({
                   <select
                     style={{ width: '100%' }}
                     aria-label="Macro to assign"
-                    value={config.macros.some((macro) => macro.id === activeBinding.macroId) ? activeBinding.macroId : ''}
+                    value={hasAssignedMacro ? activeBinding.macroId : ''}
                     onChange={(e) => updateSlot(selectedSlot, { macroId: e.target.value })}
                   >
-                    {!config.macros.some((macro) => macro.id === activeBinding.macroId) && (
+                    {!hasAssignedMacro && (
                       <option value="" disabled>Select a macro</option>
                     )}
                     {config.macros.map((m) => (
@@ -243,4 +374,4 @@ export function ButtonsPanel({
       </section>
     </div>
   );
-}
+});
