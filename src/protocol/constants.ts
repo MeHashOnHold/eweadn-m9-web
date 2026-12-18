@@ -1,14 +1,8 @@
-import type { LightMode, MouseConfig, MouseProfile, PollingRateHz } from '../types/mouse';
+import type { MouseConfig, MouseProfile, PollingRateHz } from '../types/mouse';
 
 export const MOUSE_VID = 0x1d57;
 export const MOUSE_PID_DONGLE = 0xfa65;
 export const MOUSE_PID_WIRED = 0xfa7f;
-
-export const BLE_DEVICE_HINT = {
-  vid: 0x045e,
-  pid: 0x003c,
-  gattCharacteristicUuid: 0xfee3,
-} as const;
 
 export const HID_COLLECTIONS = {
   configUsagePage: 0xff01,
@@ -41,30 +35,6 @@ export const CODE_TO_POLLING_RATE: Record<number, PollingRateHz> = {
   0x01: 4000,
   0x40: 8000,
 };
-
-export interface LightModeDef {
-  id: LightMode;
-  label: string;
-  usesBrightness: boolean;
-  usesColor: boolean;
-  usesSpeed: boolean;
-  visibleInStandardUi: boolean;
-}
-
-export const LIGHT_MODES: LightModeDef[] = [
-  { id: 0, label: 'LED Off', usesBrightness: false, usesColor: false, usesSpeed: false, visibleInStandardUi: true },
-  { id: 1, label: 'Static', usesBrightness: true, usesColor: true, usesSpeed: false, visibleInStandardUi: true },
-  { id: 2, label: 'Breathing', usesBrightness: false, usesColor: true, usesSpeed: true, visibleInStandardUi: true },
-  { id: 3, label: 'Neon', usesBrightness: false, usesColor: false, usesSpeed: true, visibleInStandardUi: true },
-  { id: 4, label: 'Color Breathing', usesBrightness: false, usesColor: true, usesSpeed: true, visibleInStandardUi: true },
-  { id: 5, label: 'Color Static', usesBrightness: true, usesColor: true, usesSpeed: false, visibleInStandardUi: true },
-  { id: 6, label: 'Mixed Breathing', usesBrightness: false, usesColor: false, usesSpeed: true, visibleInStandardUi: true },
-  { id: 7, label: 'Rainbow Wave', usesBrightness: false, usesColor: false, usesSpeed: true, visibleInStandardUi: false },
-  { id: 8, label: 'Lightning', usesBrightness: false, usesColor: true, usesSpeed: true, visibleInStandardUi: false },
-  { id: 9, label: 'Static Mixed Color', usesBrightness: false, usesColor: false, usesSpeed: false, visibleInStandardUi: false },
-  { id: 10, label: 'Marquee', usesBrightness: false, usesColor: true, usesSpeed: true, visibleInStandardUi: false },
-  { id: 11, label: 'Marquee 2', usesBrightness: false, usesColor: true, usesSpeed: true, visibleInStandardUi: false },
-];
 
 export interface ButtonActionDef {
   actionId: number;

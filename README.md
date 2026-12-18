@@ -19,7 +19,7 @@ This project is an open-source WebHID configurator for the Eweadn M9 Mini-Ultra 
 
 ## What it does
 
-- **Interactive mouse preview and tester.** An original top-down drawing of the mouse highlights all six editable buttons. Switch to Test to count presses, rapid double-click pairs within 100 ms, and wheel ticks, and to measure click intervals and hold durations.
+- **Interactive mouse preview and tester.** An original top-down drawing of the mouse highlights all six editable buttons. Switch to Test to count presses, rapid double-click pairs within 250 ms, and wheel ticks, and to measure click intervals and hold durations.
 - **Named profiles with manual save.** Create, rename, export, and import profiles stored in browser local storage. Changes stay in the browser until you click an apply button, or you can turn on Auto-Apply Changes in Settings.
 - **Performance tuning.** Edit six DPI stages from 50 to 26,000 DPI in 50 DPI steps, polling rate from 125 to 8,000 Hz, 1 mm or 2 mm lift-off distance, Motion Sync, Ripple Control, Angle Snapping, 1 to 50 ms key response time, and 1 to 60 minute idle and deep sleep timers.
 - **Button remapping and macro editor.** Click any button on the preview to assign mouse clicks, keyboard shortcuts with Ctrl, Shift, Alt, or Win modifiers, media and browser controls, or multi-step hardware macros. A safety guard keeps Left Click assigned to at least one physical button.
@@ -72,7 +72,7 @@ Static inspection of `Mouse.exe` and a cold-start hardware test on `0x1D57:0xFA6
 ### Frontend architecture
 
 - **Stack.** React 19, TypeScript 5.8, Vite 6, Vitest 5, and Lucide icons, hosted as a static site on Cloudflare Pages with zero backend servers.
-- **Pure protocol layer.** [src/protocol/mouseProtocol.ts](./src/protocol/mouseProtocol.ts) contains pure byte encoders and decoders covered by 14 Vitest tests in [src/protocol/mouseProtocol.test.ts](./src/protocol/mouseProtocol.test.ts).
+- **Pure protocol layer.** [src/protocol/mouseProtocol.ts](./src/protocol/mouseProtocol.ts) contains pure byte encoders and decoders covered by 25 Vitest tests across [src/protocol/mouseProtocol.test.ts](./src/protocol/mouseProtocol.test.ts) and [src/hooks/workspaceStorage.test.ts](./src/hooks/workspaceStorage.test.ts).
 - **Serialized WebHID queue.** [src/hooks/useWebHidMouse.ts](./src/hooks/useWebHidMouse.ts) serializes every `sendReport` call through a session-scoped promise queue so rapid edits or disconnects cannot interleave frames.
 - **Local persistence.** Profiles and the Auto-Apply preference persist under `eweadn-m9-web:workspace:v2` in `localStorage`, with JSON export and import in Settings.
 

@@ -23,7 +23,7 @@ export type AutoSyncKind = 'dpi' | 'sensor' | 'power' | 'polling' | 'buttons' | 
 
 const EMPTY_LIVE_STATUS: MouseLiveStatus = {
   batteryPercent: null, isCharging: false, isFull: false, isAsleep: false,
-  dpiStage: null, dpiTableSent: null, pollingRate: null, lastRxAt: null,
+  dpiStage: null, dpiTableSent: null, pollingRate: null,
 };
 
 interface MouseSession {
@@ -244,7 +244,7 @@ export function useWebHidMouse() {
       }
       return {
         batteryPercent, isCharging, isFull, isAsleep, dpiStage,
-        dpiTableSent: prev.dpiTableSent, pollingRate, lastRxAt: Date.now(),
+        dpiTableSent: prev.dpiTableSent, pollingRate,
       };
     });
   }, [appendLog]);
@@ -503,7 +503,7 @@ export function useWebHidMouse() {
     setLastError(null);
     setConnectionMode('demo');
     setSyncState('synced');
-    setLiveStatus({ ...EMPTY_LIVE_STATUS, batteryPercent: 84, lastRxAt: Date.now() });
+    setLiveStatus({ ...EMPTY_LIVE_STATUS, batteryPercent: 84 });
     appendLog('TX', '0x0C Handshake', REPORT_ID_TX, wrapFrame64(buildHandshakeInner()), '[Demo] Virtual mouse connected');
   }, [appendLog]);
 

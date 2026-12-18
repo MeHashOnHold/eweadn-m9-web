@@ -79,7 +79,6 @@ export interface MouseLiveStatus {
   dpiStage: MouseReading<number> | null;
   dpiTableSent: DpiStage[] | null;
   pollingRate: MouseReading<PollingRateHz> | null;
-  lastRxAt: number | null;
 }
 
 export interface PacketLogEntry {
@@ -90,7 +89,6 @@ export interface PacketLogEntry {
   reportId: number;
   raw64: number[];
   summary: string;
-  checksumValid?: boolean;
 }
 
 export interface HidDeviceSummary {

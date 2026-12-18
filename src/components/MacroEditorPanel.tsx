@@ -789,7 +789,7 @@ export const MacroEditorPanel = memo(function MacroEditorPanel({
                   </select>
                 </label>
 
-                <label className="macro-repeat">
+                <label>
                   <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: 4 }}>
                     Repeats
                   </div>
