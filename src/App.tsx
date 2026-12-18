@@ -1,7 +1,7 @@
 ﻿import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Activity, ChevronDown, ChevronLeft, ChevronRight, Edit3, Gauge, Github, Keyboard, Loader2,
-  Moon, Mouse, Plus, Settings, Sliders, Sun, Trash2, TriangleAlert, Usb,
+  Activity, ChevronDown, ChevronLeft, ChevronRight, Edit3, Gauge, Github, GitPullRequest,
+  Keyboard, Loader2, Moon, Mouse, Plus, Settings, Sliders, Sun, Trash2, TriangleAlert, Usb,
 } from 'lucide-react';
 import { ButtonsPanel } from './components/ButtonsPanel';
 import { ConnectionSupport, projectUrl } from './components/ConnectionSupport';
@@ -333,12 +333,15 @@ export default function App() {
       <footer className="app-footer">
         <span>An open-source project created by MeHashOnHold · GPL-3.0 · Not affiliated with Eweadn</span>
         <div>
-          <button className="btn btn-sm wired-notice" onClick={() => support.current?.showModal()}>
+          <button type="button" className="btn btn-sm wired-notice" onClick={() => support.current?.showModal()}>
             <TriangleAlert size={14} aria-hidden="true" /> USB-C under investigation <span className="wired-notice-detail">Use 2.4 GHz if wired input fails</span>
           </button>
-          <button className="btn btn-sm" onClick={() => contribute.current?.showModal()}>
-            {projectUrl && <Github size={14} aria-hidden="true" />} Contribute
+          <button type="button" className="btn btn-sm" onClick={() => contribute.current?.showModal()}>
+            <GitPullRequest size={14} aria-hidden="true" /> Contribute
           </button>
+          <a className="btn btn-sm" href={projectUrl} target="_blank" rel="noopener noreferrer">
+            <Github size={14} aria-hidden="true" /> GitHub
+          </a>
         </div>
       </footer>
 
