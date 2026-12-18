@@ -31,7 +31,7 @@ Use `version : short change` as the entire commit message, for example `1.0.1 : 
 ```text
 eweadn-m9-web/
 ├── index.html                        # App entry HTML
-├── package.json                      # React 19, TypeScript 5.8, Vite 6, Vitest 3, lucide-react
+├── package.json                      # React 19, TypeScript 5.8, Vite 6, Vitest 5, lucide-react
 ├── vite.config.ts                    # Vite React configuration
 ├── LICENSE                           # GNU GPL v3
 ├── README.md                         # Public overview & quick start
@@ -45,21 +45,27 @@ eweadn-m9-web/
     ├── main.tsx                      # React root mount
     ├── App.tsx                       # Top bar, profile dropdown, mouse preview, configuration cards
     ├── index.css                     # Application styles
-    ├── assets/m9-mini-ultra-preview.png  # Original top-view mouse artwork
+    ├── assets/lexend-deca.woff2      # Subset variable UI font (OFL)
     ├── types/mouse.ts                # Core domain types (MouseConfig, MouseProfile, MacroDefinition...)
     ├── protocol/
     │   ├── constants.ts              # VID/PID, HID usage pages, polling codes, 18 slots, button actions, defaults
     │   ├── mouseProtocol.ts          # Pure TX encoders (0x0C, 0x04, 0x05, 0x06, 0x08, 0x09) & RX parser (0x3C)
-    │   ├── profileConfig.ts           # Profile validation, DPI normalization, and button safety
+    │   ├── profileConfig.ts          # Profile validation, DPI normalization, and button safety
     │   └── mouseProtocol.test.ts     # Vitest hardware vectors and protocol/profile regressions
     ├── hooks/
-    │   └── useWebHidMouse.ts         # WebHID TX/RX device discovery, serial queue, debounced Auto-Apply, localStorage v2
+    │   ├── workspaceStorage.ts       # Profile storage migration, deduplication, and debounced persistence
+    │   ├── workspaceStorage.test.ts  # Vitest storage migration and debounce persistence suite
+    │   ├── useWebHidMouse.ts         # WebHID TX/RX device discovery, serial queue, debounced Auto-Apply
+    │   └── useMousePreviewInput.ts   # Live mouse click/wheel input listener and double-click tester
     └── components/
-        ├── MousePreview.tsx          # Interactive 2D mouse, live click/wheel and device status
+        ├── MouseArtwork.tsx          # Original split static/dynamic top-view vector mouse artwork
+        ├── MousePreview.tsx          # Interactive 2D mouse, live click/wheel tester, and battery readout
+        ├── BatteryShowcase.tsx       # Animated full-width live power & battery status meter
         ├── PerformancePanel.tsx      # 6 DPI stages (50..26000), polling rate (125..8000 Hz), sensor tuning, sleep, debounce
         ├── ButtonsPanel.tsx          # Physical 6-button + optional 18-slot remapper with Left-Click safety lock
         ├── MacroEditorPanel.tsx      # Keyboard/mouse event recorder, loop modes, delay editor
-        └── SettingsModal.tsx         # Auto-Apply toggle, JSON profile export/import, factory reset
+        ├── SettingsModal.tsx         # Native <dialog> Auto-Apply toggle, JSON export/import, factory reset
+        └── ConnectionSupport.tsx     # USB-C issue report and contributor guide dialogs
 ```
 
 ## 4. Critical Engineering Invariants (Do Not Break)

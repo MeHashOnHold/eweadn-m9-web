@@ -23,7 +23,7 @@ flowchart LR
 ### 2.1 Pure Protocol & Constants (`src/protocol/`, `src/types/mouse.ts`)
 Zero DOM, browser, or React dependencies:
 - [`src/types/mouse.ts`](../src/types/mouse.ts) defines profiles, button maps, macros, and hardware session status. `MouseReading` marks a DPI stage or polling value as `sent` or `reported`.
-- [`src/protocol/constants.ts`](../src/protocol/constants.ts): USB VID/PIDs, HID collections, polling rate maps, 18 hardware slots (`MOUSE_BUTTON_SLOTS`), action triplets (`BUTTON_ACTIONS`), HID key codes (`HID_KEY_OPTIONS`, `MACRO_MOUSE_ACTIONS`), factory defaults (`DEFAULT_MOUSE_CONFIG`), and starter presets (`DEFAULT_PROFILES`: `Desktop`, `FPS Esports`, `Work & Edit`).
+- [`src/protocol/constants.ts`](../src/protocol/constants.ts): USB VID/PIDs, HID collections, polling rate maps, 18 hardware slots (`MOUSE_BUTTON_SLOTS`), action triplets (`BUTTON_ACTIONS`), HID key codes (`HID_KEY_OPTIONS`, `MACRO_MOUSE_ACTIONS`), factory defaults (`DEFAULT_MOUSE_CONFIG`), and starter presets (`DEFAULT_PROFILES`: `Work`, `Gaming`, `Esports`).
 - [`src/protocol/mouseProtocol.ts`](../src/protocol/mouseProtocol.ts) encodes and frames commands, plans button maps and macro uploads together with `buildButtonMapUpdate`, and parses telemetry.
 - [`src/protocol/profileConfig.ts`](../src/protocol/profileConfig.ts) validates nested profile records, normalizes DPI increments, and checks for a physical Left Click binding and valid macro references.
 
@@ -56,7 +56,7 @@ Encapsulates all side effects behind a single hook consumed by `App`:
 | --- | --- |
 | [`App.tsx`](../src/App.tsx) | Connection, demo, full profile writes, profile selection, and settings |
 | [`MousePreview.tsx`](../src/components/MousePreview.tsx) | Overhead drawing with six button shapes, hold and wheel feedback, a local input tester, and separate device status |
-| [`PerformancePanel.tsx`](../src/components/PerformancePanel.tsx) | Eight keyboard-selectable DPI stages, typed DPI rounded to 50-unit increments, seven polling rates, sensor controls, and manual apply by command group |
+| [`PerformancePanel.tsx`](../src/components/PerformancePanel.tsx) | Six keyboard-selectable DPI stages, typed DPI rounded to 50-unit increments, seven polling rates, sensor controls, and manual apply by command group |
 | [`ButtonsPanel.tsx`](../src/components/ButtonsPanel.tsx) | 6 physical slot selector (plus optional `Show extra wheel / hidden slots` toggle for all `18` firmware slots), categorized action grid (`Basic`, `DPI`, `Special`, `Media`, `Browser`, `Shortcut`), custom `Ctrl/Shift/Alt/Win + Key` builder, macro linker, and Left-Click lockout guard |
 | [`MacroEditorPanel.tsx`](../src/components/MacroEditorPanel.tsx) | Macro playback options, keyboard recording scoped to the active profile, editing for mouse and key events, and delay controls |
 | [`SettingsModal.tsx`](../src/components/SettingsModal.tsx) | Auto-Apply preference, keyboard-accessible JSON import and export, and per-profile reset |

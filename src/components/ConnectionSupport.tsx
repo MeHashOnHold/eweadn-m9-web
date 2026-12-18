@@ -44,7 +44,7 @@ export const ConnectionSupport = memo(function ConnectionSupport({
   }
 
   return (<>
-    <dialog ref={dialogRef} className="modal-card contribution-dialog" aria-labelledby="support-heading">
+    <dialog ref={dialogRef} className="modal-card" aria-labelledby="support-heading">
       <header className="modal-header">
         <h2 id="support-heading" className="atelier-title">Report a USB-C issue</h2>
         <form method="dialog">
@@ -84,7 +84,7 @@ export const ConnectionSupport = memo(function ConnectionSupport({
         </form>
       </div>
     </dialog>
-    <dialog ref={contributionRef} className="modal-card contribution-dialog" aria-labelledby="contribution-heading">
+    <dialog ref={contributionRef} className="modal-card" aria-labelledby="contribution-heading">
       <header className="modal-header">
         <h2 id="contribution-heading" className="atelier-title">Contribute to the project</h2>
         <form method="dialog">
