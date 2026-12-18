@@ -5,9 +5,10 @@ import type {
   PollingRateHz,
 } from '../types/mouse';
 import {
-  BUTTON_ACTIONS,
+  BUTTON_ACTION_BY_ID,
   CODE_TO_POLLING_RATE,
   DPI_STAGE_COUNT,
+  MAX_WIRE_MACRO_DELAY_MS,
   PACKET_SIZE_BYTES,
   POLLING_RATE_CODES,
   REPORT_ID_RX,
@@ -28,6 +29,7 @@ export interface ParsedRxEvent {
 }
 
 export function clamp(value: number, min: number, max: number): number {
+  if (Number.isNaN(value)) return min;
   return Math.max(min, Math.min(max, Math.round(value)));
 }
 
@@ -39,16 +41,36 @@ export function calcSum16(bytes: ArrayLike<number>, start = 0, end = bytes.lengt
   return sum;
 }
 
+function isAsciiSpace(code: number): boolean {
+  return code === 32 || (code >= 9 && code <= 13);
+}
+
+function hexNibble(code: number): number {
+  if (code >= 48 && code <= 57) return code - 48; // '0'..'9'
+  if (code >= 65 && code <= 70) return code - 55; // 'A'..'F'
+  if (code >= 97 && code <= 102) return code - 87; // 'a'..'f'
+  return -1;
+}
+
 export function parseHexRgb(hex: string): [number, number, number] {
-  const clean = hex.trim().replace(/^#/, '');
-  if (!/^[0-9a-fA-F]{6}$/.test(clean)) {
+  let start = 0;
+  let end = hex.length;
+  while (start < end && isAsciiSpace(hex.charCodeAt(start))) start++;
+  while (end > start && isAsciiSpace(hex.charCodeAt(end - 1))) end--;
+  if (start < end && hex.charCodeAt(start) === 35) start++; // '#'
+  if (end - start !== 6) {
     return [0xff, 0x00, 0x00];
   }
-  return [
-    parseInt(clean.slice(0, 2), 16),
-    parseInt(clean.slice(2, 4), 16),
-    parseInt(clean.slice(4, 6), 16),
-  ];
+  const n0 = hexNibble(hex.charCodeAt(start));
+  const n1 = hexNibble(hex.charCodeAt(start + 1));
+  const n2 = hexNibble(hex.charCodeAt(start + 2));
+  const n3 = hexNibble(hex.charCodeAt(start + 3));
+  const n4 = hexNibble(hex.charCodeAt(start + 4));
+  const n5 = hexNibble(hex.charCodeAt(start + 5));
+  if ((n0 | n1 | n2 | n3 | n4 | n5) < 0) {
+    return [0xff, 0x00, 0x00];
+  }
+  return [(n0 << 4) | n1, (n2 << 4) | n3, (n4 << 4) | n5];
 }
 
 export function formatHexBytes(bytes: ArrayLike<number>): string {
@@ -243,16 +265,14 @@ export function buildButtonMapUpdate(config: MouseConfig) {
   buf[1] = 0x3b;
   buf[2] = 0x01;
 
-  const actionById = new Map(BUTTON_ACTIONS.map((a) => [a.actionId, a]));
-
-  const macrosById = new Map(config.macros.map((macro) => [macro.id, macro]));
-  const macroStartSlots = new Map<string, number>();
+  let macrosById: Map<string, MacroDefinition> | null = null;
+  let macroStartSlots: Map<string, number> | null = null;
   const uploads: { macro: MacroDefinition; packets: ReturnType<typeof buildMacroPackets> }[] = [];
   let nextSlot = 0;
 
   for (let slot = 0; slot < 18; slot++) {
     const binding = config.buttons[slot] ?? { slotIndex: slot, actionId: 0x00 };
-    const def = actionById.get(binding.actionId);
+    const def = BUTTON_ACTION_BY_ID.get(binding.actionId);
 
     let b0 = def ? def.b0 : 0x01;
     let b1 = def ? def.b1 : 0x00;
@@ -263,6 +283,10 @@ export function buildButtonMapUpdate(config: MouseConfig) {
       b1 = (binding.customModifierMask ?? 0) & 0x0f;
       b2 = (binding.customKeyCode ?? 0) & 0xff;
     } else if (isMacroAction(binding.actionId)) {
+      if (!macrosById || !macroStartSlots) {
+        macrosById = new Map(config.macros.map((macro) => [macro.id, macro]));
+        macroStartSlots = new Map<string, number>();
+      }
       const macro = macrosById.get(binding.macroId ?? '');
       if (!macro) throw new Error('Assign an existing macro to each button set to run a macro.');
       b0 = binding.actionId === 0x19 ? 0x3a : 0x12;
@@ -290,23 +314,32 @@ export function buildButtonMapUpdate(config: MouseConfig) {
   return { inner: buf, uploads };
 }
 
-function encodeMacroStepBytes(step: MacroAction): { bytes: number[]; logicalCount: number } {
-  const delay = Math.max(2, Math.round(step.delayMs));
-  const isDown = step.direction === 'down';
-  const code = step.code & 0xff;
+const MAX_MACRO_PACKET_STEP_BYTES = 0x62;
 
-  if (delay < 0x80) {
-    const dByte = isDown ? delay & 0x7f : (delay & 0x7f) | 0x80;
-    return { bytes: [dByte, code], logicalCount: 1 };
+function writeMacroStep(target: Uint8Array, cursor: number, step: MacroAction): number {
+  const delay = clamp(step.delayMs, 2, MAX_WIRE_MACRO_DELAY_MS);
+  const byteLen = delay < 0x80 ? 2 : 4;
+  if (cursor + byteLen > MAX_MACRO_PACKET_STEP_BYTES) {
+    return 0;
   }
 
-  const modDelay = delay % 100 < 2 ? 2 : delay % 100;
-  const dByte = isDown ? modDelay & 0x7f : (modDelay & 0x7f) | 0x80;
-  const delayHundreds = clamp(Math.floor(delay / 100), 1, 255);
-  return {
-    bytes: [dByte, code, delayHundreds, 0x03],
-    logicalCount: 2,
-  };
+  const dirBit = step.direction === 'down' ? 0x00 : 0x80;
+  const code = step.code & 0xff;
+  const offset = 9 + cursor;
+
+  if (byteLen === 2) {
+    target[offset] = (delay & 0x7f) | dirBit;
+    target[offset + 1] = code;
+    return 2;
+  }
+
+  const rem = delay % 100;
+  const modDelay = rem < 2 ? 2 : rem;
+  target[offset] = (modDelay & 0x7f) | dirBit;
+  target[offset + 1] = code;
+  target[offset + 2] = Math.floor(delay / 100);
+  target[offset + 3] = 0x03;
+  return 4;
 }
 
 /**
@@ -343,18 +376,15 @@ export function buildMacroPackets(
     let hasContinuation = false;
 
     while (stepIdx < macro.steps.length) {
-      const encoded = encodeMacroStepBytes(macro.steps[stepIdx]);
-      if (cursor + encoded.bytes.length > 0x62) {
+      const written = writeMacroStep(inner, cursor, macro.steps[stepIdx]);
+      if (written === 0) {
         inner[9 + cursor] = (slotIdx + 1) & 0xff;
         inner[10 + cursor] = 0xfe;
         hasContinuation = true;
         break;
       }
-      for (let i = 0; i < encoded.bytes.length; i++) {
-        inner[9 + cursor + i] = encoded.bytes[i];
-      }
-      cursor += encoded.bytes.length;
-      stepUnits += encoded.logicalCount;
+      cursor += written;
+      stepUnits += written >> 1;
       stepIdx++;
     }
 

@@ -146,6 +146,10 @@ export const BUTTON_ACTIONS: ButtonActionDef[] = [
   { actionId: 0x32, label: 'Screen Capture (Win+Shift+S)', category: 'Shortcut', b0: 0x11, b1: 0x0a, b2: 0x16 },
 ];
 
+export const BUTTON_ACTION_BY_ID: ReadonlyMap<number, ButtonActionDef> = new Map(
+  BUTTON_ACTIONS.map((action) => [action.actionId, action])
+);
+
 export interface ButtonSlotDef {
   slotIndex: number;
   label: string;
@@ -177,6 +181,10 @@ export const MOUSE_BUTTON_SLOTS: ButtonSlotDef[] = [
   { slotIndex: 16, label: '17 · Scroll Wheel Up', physicalVisible: false, defaultActionId: 0x0b },
   { slotIndex: 17, label: '18 · Scroll Wheel Down', physicalVisible: false, defaultActionId: 0x0c },
 ];
+
+export const PHYSICAL_BUTTON_SLOTS: readonly ButtonSlotDef[] = MOUSE_BUTTON_SLOTS.filter(
+  (slot) => slot.physicalVisible
+);
 
 export interface HidKeyOption {
   code: number;
@@ -242,6 +250,12 @@ export const MACRO_MOUSE_ACTIONS: HidKeyOption[] = [
 export const DPI_STAGE_COUNT = 6;
 export const MIN_DPI = 50;
 export const MAX_DPI = 26000;
+export const MAX_PROFILES = 32;
+export const MAX_MACROS = 64;
+export const MAX_MACRO_STEPS = 512;
+export const MAX_MACRO_DELAY_MS = 25000;
+export const MAX_WIRE_MACRO_DELAY_MS = 25599;
+export const MAX_TEXT_LENGTH = 128;
 
 /**
  * Adapts factory default initialization in FUN_004172e0 & 0x41e9c0.

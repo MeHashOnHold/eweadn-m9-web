@@ -30,10 +30,16 @@ export function useMousePreviewInput(stage: RefObject<HTMLDivElement | null>, te
 
   const pulse = useCallback((slot: number) => {
     window.clearTimeout(pulses.current.get(slot));
-    setPulsed((previous) => previous | (1 << slot));
+    if (slot === 2) {
+      window.clearTimeout(wheelTimer.current);
+      wheelTimer.current = undefined;
+      setWheelDirection((previous) => (previous === null ? previous : null));
+    }
+    const bit = 1 << slot;
+    setPulsed((previous) => (previous & bit ? previous : previous | bit));
     pulses.current.set(slot, window.setTimeout(() => {
       pulses.current.delete(slot);
-      setPulsed((previous) => previous & ~(1 << slot));
+      setPulsed((previous) => (previous & bit ? previous & ~bit : previous));
     }, 160));
   }, []);
 
@@ -48,29 +54,48 @@ export function useMousePreviewInput(stage: RefObject<HTMLDivElement | null>, te
     const timers = pulses.current;
     return () => {
       timers.forEach((id) => window.clearTimeout(id));
+      timers.clear();
       window.clearTimeout(wheelTimer.current);
+      wheelTimer.current = undefined;
     };
   }, []);
 
   useEffect(() => {
+    let trackingMove = false;
+
     function insideStage(event: Event) {
       return event.target instanceof Node && stage.current?.contains(event.target);
+    }
+
+    function syncMoveListener() {
+      const shouldTrack = heldButtons.current.size > 0;
+      if (shouldTrack === trackingMove) return;
+      trackingMove = shouldTrack;
+      if (shouldTrack) {
+        window.addEventListener('mousemove', onMouseMove, true);
+      } else {
+        window.removeEventListener('mousemove', onMouseMove, true);
+      }
     }
 
     function clearHeld() {
       heldButtons.current.clear();
       releasedButtons.current.clear();
       testPresses.current.clear();
+      latestPresses.current.clear();
       pendingPairs.current.clear();
-      setHeld(0);
+      syncMoveListener();
+      setHeld((previous) => (previous === 0 ? previous : 0));
     }
 
     function release(button: number, time: number) {
       const downAt = heldButtons.current.get(button);
       if (downAt === undefined) return;
       heldButtons.current.delete(button);
+      syncMoveListener();
       releasedButtons.current.set(button, time);
-      setHeld((previous) => previous & ~(1 << slots[button]));
+      const bit = 1 << slots[button];
+      setHeld((previous) => (previous & bit ? previous & ~bit : previous));
       if (time - downAt < 140) pulse(slots[button]);
       const start = testPresses.current.get(button);
       if (start !== undefined) {
@@ -100,7 +125,9 @@ export function useMousePreviewInput(stage: RefObject<HTMLDivElement | null>, te
       const { button, timeStamp } = event;
       if (slots[button] === undefined || heldButtons.current.has(button)) return;
       heldButtons.current.set(button, timeStamp);
-      setHeld((previous) => previous | (1 << slots[button]));
+      syncMoveListener();
+      const bit = 1 << slots[button];
+      setHeld((previous) => (previous & bit ? previous : previous | bit));
       if (!testing || !insideStage(event)) return;
       testPresses.current.set(button, timeStamp);
       recordPress(button, timeStamp);
@@ -137,26 +164,38 @@ export function useMousePreviewInput(stage: RefObject<HTMLDivElement | null>, te
       }
     }
 
-    function onWheel(event: WheelEvent) {
+    function onWindowWheel(event: WheelEvent) {
       if (event.ctrlKey || event.deltaY === 0) return;
-      pulse(2);
-      setWheelDirection(event.deltaY < 0 ? 'up' : 'down');
+      const direction = event.deltaY < 0 ? 'up' : 'down';
+      const wheelBit = 1 << 2;
+      window.clearTimeout(pulses.current.get(2));
+      pulses.current.delete(2);
       window.clearTimeout(wheelTimer.current);
-      wheelTimer.current = window.setTimeout(() => setWheelDirection(null), 180);
-      if (!testing || !insideStage(event)) return;
+      setPulsed((previous) => (previous & wheelBit ? previous : previous | wheelBit));
+      setWheelDirection((previous) => (previous === direction ? previous : direction));
+      wheelTimer.current = window.setTimeout(() => {
+        wheelTimer.current = undefined;
+        setWheelDirection((previous) => (previous === null ? previous : null));
+        setPulsed((previous) => (previous & wheelBit ? previous & ~wheelBit : previous));
+      }, 180);
+    }
+
+    function onStageWheel(event: WheelEvent) {
+      if (event.ctrlKey || event.deltaY === 0) return;
       event.preventDefault();
       const axis = event.deltaY < 0 ? 'wheelUp' : 'wheelDown';
       setStats((previous) => ({ ...previous, [axis]: previous[axis] + 1 }));
     }
 
+    const stageEl = testing ? stage.current : null;
     window.addEventListener('mousedown', onMouseDown, true);
     window.addEventListener('mouseup', onMouseUp, true);
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('pointerup', onPointerUp, true);
     window.addEventListener('pointercancel', clearHeld);
     window.addEventListener('auxclick', onAuxClick, true);
-    window.addEventListener('mousemove', onMouseMove, true);
-    window.addEventListener('wheel', onWheel, { capture: true, passive: !testing });
+    window.addEventListener('wheel', onWindowWheel, { capture: true, passive: true });
+    stageEl?.addEventListener('wheel', onStageWheel, { passive: false });
     window.addEventListener('blur', clearHeld);
     return () => {
       window.removeEventListener('mousedown', onMouseDown, true);
@@ -165,8 +204,8 @@ export function useMousePreviewInput(stage: RefObject<HTMLDivElement | null>, te
       window.removeEventListener('pointerup', onPointerUp, true);
       window.removeEventListener('pointercancel', clearHeld);
       window.removeEventListener('auxclick', onAuxClick, true);
-      window.removeEventListener('mousemove', onMouseMove, true);
-      window.removeEventListener('wheel', onWheel, true);
+      window.removeEventListener('wheel', onWindowWheel, true);
+      stageEl?.removeEventListener('wheel', onStageWheel);
       window.removeEventListener('blur', clearHeld);
       clearHeld();
     };
